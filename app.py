@@ -10,6 +10,7 @@ import re
 import threading
 import uuid
 import os
+import sqlite3
 import time
 import math
 import logging
@@ -23,7 +24,7 @@ from html import unescape
 
 app = Flask(__name__)
 app.logger.setLevel(logging.INFO)
-BUILD_VERSION = "2026-11-22-parallel-2"
+BUILD_VERSION = "2026-12-03-unification-db-1"
 app.logger.info("JRI BUILD %s", BUILD_VERSION)
 
 BASE = 'https://ara.jri.ac.ir'
@@ -42,6 +43,13 @@ QAVANIN_LIST = QAVANIN_BASE + '/'
 QAVANIN_SOURCE_ID = 'national_laws'
 QAVANIN_SOURCE_NAME = 'نظامات؛ مجموعه تنقیحی قوانین و مقررات'
 QAVANIN_PAGE_SIZE = 10
+
+UNIFICATION_SOURCE_ID = 'unification_decisions'
+UNIFICATION_SOURCE_NAME = 'بانک آرای وحدت رویه دیوان عالی کشور؛ متن بازبینی‌شده از PDFهای اصلی'
+UNIFICATION_DB_PATH = os.environ.get(
+    'UNIFICATION_DB_PATH',
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), 'unification_final.sqlite')
+)
 
 
 # =========================================================
@@ -2123,9 +2131,15 @@ def make_doc(jid):
     job = JOBS[jid]
     doc = Document()
     is_laws = job.get('source_id') == QAVANIN_SOURCE_ID
+    is_unification = job.get('source_id') == UNIFICATION_SOURCE_ID
 
+    heading = (
+        'قوانین و مقررات یافت‌شده' if is_laws else
+        'آرای وحدت رویه یافت‌شده' if is_unification else
+        'آرای قضایی یافت‌شده'
+    )
     rtl(doc.add_heading(
-        clean_xml_text('قوانین و مقررات یافت‌شده' if is_laws else 'آرای قضایی یافت‌شده'),
+        clean_xml_text(heading),
         0
     ))
     rtl(doc.add_paragraph(clean_xml_text(f"منبع: {job['source_name']}")))
@@ -2164,7 +2178,23 @@ def make_doc(jid):
                 'عبارت موردنظر در: ' + '، '.join(locations)
             )))
 
-        if is_laws:
+        if is_unification:
+            meta = []
+            if item.get('decision_number') is not None:
+                meta.append('شماره رأی: ' + str(item['decision_number']))
+            if item.get('decision_date'):
+                meta.append('تاریخ رأی: ' + item['decision_date'])
+            if item.get('source_filename'):
+                meta.append('فایل PDF منبع: ' + item['source_filename'])
+            if item.get('source_page') is not None:
+                page_text = str(item['source_page'])
+                if item.get('source_page_end') and item['source_page_end'] != item['source_page']:
+                    page_text += ' تا ' + str(item['source_page_end'])
+                meta.append('صفحه منبع: ' + page_text)
+            meta.append('تطبیق با تصویر PDF: ' + ('تأیید شده' if item.get('image_verified') else 'ثبت نشده'))
+            for line in meta:
+                rtl(doc.add_paragraph(clean_xml_text(line)))
+        elif is_laws:
             meta = []
             if item.get('approval_date'):
                 meta.append('تاریخ تصویب: ' + item['approval_date'])
@@ -2180,9 +2210,9 @@ def make_doc(jid):
             rtl(doc.add_paragraph(clean_xml_text('پیام رأی: ' + item['abstract'])))
 
         rtl(doc.add_paragraph(clean_xml_text(item.get('body', ''))))
-        rtl(doc.add_paragraph(clean_xml_text(
-            ('منبع سند: ' if is_laws else 'منبع رسمی: ') + item.get('url', '')
-        )))
+        if item.get('url'):
+            source_label = 'منبع سند: ' if is_laws else 'منبع رسمی: '
+            rtl(doc.add_paragraph(clean_xml_text(source_label + item.get('url', ''))))
         doc.add_page_break()
 
     path = f'/tmp/{jid}.docx'
@@ -2612,6 +2642,82 @@ def start():
     )
 
 
+@app.post('/api/unification/search')
+def search_unification():
+    data = request.get_json(force=True)
+    query = (data.get('query') or '').strip()
+    search_title = bool(data.get('search_title', True))
+    search_text = bool(data.get('search_text', False))
+
+    if not query:
+        return jsonify(error='عبارت جست‌وجو الزامی است.'), 400
+    if not (search_title or search_text):
+        return jsonify(error='حداقل یکی از گزینه‌های عنوان رأی یا متن رأی را انتخاب کنید.'), 400
+
+    try:
+        db_uri = 'file:' + UNIFICATION_DB_PATH + '?mode=ro'
+        with closing(sqlite3.connect(db_uri, uri=True, timeout=10)) as conn:
+            conn.row_factory = sqlite3.Row
+            records = conn.execute(
+                'SELECT d.id, d.number, d.year, d.topic, d.raw_text, d.verification_status, p.date, p.source_filename, p.page_start, p.page_end, p.image_verified '
+                'FROM decisions AS d JOIN decision_provenance AS p ON p.decision_id = d.id '
+                'WHERE p.image_verified = 1 ORDER BY d.year DESC, d.number DESC, d.id'
+            ).fetchall()
+    except Exception:
+        app.logger.exception('Unable to read unification SQLite database')
+        return jsonify(error='خواندن بانک SQLite ممکن نشد. مسیر فایل بانک را بررسی کنید.'), 500
+
+    results = []
+    for row in records:
+        fields = []
+        if search_title:
+            fields.append(row['topic'] or '')
+        if search_text:
+            fields.append(row['raw_text'] or '')
+        if not any(legal_query_matches(field, query) for field in fields):
+            continue
+
+        results.append({
+            'title': row['topic'] or f"رأی وحدت رویه شماره {row['number']}",
+            'body': row['raw_text'] or '',
+            'decision_number': row['number'],
+            'decision_year': row['year'],
+            'decision_date': row['date'],
+            'source_filename': row['source_filename'],
+            'source_page': row['page_start'],
+            'source_page_end': row['page_end'],
+            'verification_status': row['verification_status'],
+            'image_verified': bool(row['image_verified']),
+            'url': ''
+        })
+
+    jid = str(uuid.uuid4())
+    total = len(records)
+    JOBS[jid] = {
+        'job_id': jid,
+        'source_id': UNIFICATION_SOURCE_ID,
+        'source_name': UNIFICATION_SOURCE_NAME,
+        'query': query,
+        'search_title': search_title,
+        'search_abstract': False,
+        'search_text': search_text,
+        'status': 'done',
+        'cancel': False,
+        'checked': total,
+        'found': len(results),
+        'failed_items': 0,
+        'current_page': 1 if total else 0,
+        'completed_pages': 1 if total else 0,
+        'total_pages': 1 if total else 0,
+        'site_total_pages': 1 if total else 0,
+        'official_results': total,
+        'progress': 100,
+        'results': results,
+        'message': f"جست‌وجوی بانک محلی پایان یافت؛ {total} رأی بررسی شد و {len(results)} نتیجه منطبق یافت شد."
+    }
+    return jsonify(job_id=jid, source_id=UNIFICATION_SOURCE_ID)
+
+
 def qavanin_diagnostic(session=None):
     """Inspect Nezamat's live WordPress REST registration from Render.
 
@@ -2878,6 +2984,8 @@ def download(jid):
     filename = (
         'national-laws-and-regulations.docx'
         if job.get('source_id') == QAVANIN_SOURCE_ID
+        else 'unification-decisions.docx'
+        if job.get('source_id') == UNIFICATION_SOURCE_ID
         else 'national-judicial-decisions.docx'
     )
 
