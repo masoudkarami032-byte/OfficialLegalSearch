@@ -382,6 +382,16 @@
 
                 </label>
 
+                <label class="option">
+                    <input
+                        type="radio"
+                        name="source"
+                        id="sourceUnification"
+                        value="unification"
+                    >
+                    <span>آرای وحدت رویه دیوان عالی کشور</span>
+                </label>
+
             </div>
 
         </div>
@@ -692,6 +702,9 @@ const sourceJudgments =
 const sourceLaws =
     document.getElementById('sourceLaws');
 
+const sourceUnification =
+    document.getElementById('sourceUnification');
+
 const abstractOption =
     document.getElementById('abstractOption');
 
@@ -791,114 +804,50 @@ function stopTimer() {
 
 function updateSourceUI() {
 
-    if (sourceLaws.checked || sourceLaws.disabled) {
-        sourceJudgments.checked = true;
-        sourceLaws.checked = false;
-    }
-
-    stopTimer();
-
-    currentJob = null;
-
-    resetStatus();
-
-    statusCard.style.display =
-        'none';
-
-    searchBtn.disabled =
-        false;
-
-    cancelBtn.disabled =
-        false;
-
-    cancelBtn.style.display =
-        'none';
-
-
     if (sourceLaws.checked) {
-
-        currentSource =
-            'laws';
-
-        abstractOption.style.display =
-            'none';
-
-        searchAbstract.checked =
-            false;
-
-        textLabel.textContent =
-            'متن قانون';
-
-        searchHelp.textContent =
-            'در بخش قوانین و مقررات می‌توانید جست‌وجو را در عنوان، متن قانون یا هر دو انجام دهید. عبارت‌های AND و NOT نیز قابل استفاده هستند.';
-
-        databaseNote.style.display =
-            'block';
-
-        sourceName.textContent =
-            'سامانه ملی قوانین و مقررات جمهوری اسلامی ایران';
-
-        checkedLabel.textContent =
-            'اسناد بررسی‌شده';
-
-        failedLabel.textContent =
-            'خطا در اسناد';
-
-        query.placeholder =
-            'مثال: قانون مدنی';
-
-        maxPages.disabled =
-            true;
-
-        maxPagesLabel.textContent =
-            'حداکثر تعداد صفحات';
-
-        maxPagesHelp.textContent =
-            'در جست‌وجوی پایگاه داده قوانین، محدودیت تعداد صفحات اعمال نمی‌شود.';
-
-        pagesStat.style.display =
-            'none';
-
+        currentSource = 'laws';
+        abstractOption.style.display = 'none';
+        searchAbstract.checked = false;
+        textLabel.textContent = 'متن قانون';
+        searchHelp.textContent = 'در بخش قوانین و مقررات می‌توانید جست‌وجو را در عنوان، متن قانون یا هر دو انجام دهید.';
+        databaseNote.style.display = 'block';
+        sourceName.textContent = 'سامانه ملی قوانین و مقررات جمهوری اسلامی ایران';
+        checkedLabel.textContent = 'اسناد بررسی‌شده';
+        failedLabel.textContent = 'خطا در اسناد';
+        query.placeholder = 'مثال: قانون مدنی';
+        maxPages.disabled = true;
+        maxPagesLabel.textContent = 'حداکثر تعداد صفحات';
+        maxPagesHelp.textContent = 'در جست‌وجوی پایگاه داده قوانین، محدودیت تعداد صفحات اعمال نمی‌شود.';
+        pagesStat.style.display = 'none';
+    } else if (sourceUnification.checked) {
+        currentSource = 'unification';
+        abstractOption.style.display = 'none';
+        searchAbstract.checked = false;
+        textLabel.textContent = 'متن کامل رأی';
+        searchHelp.textContent = 'جست‌وجو در بانک محلی آرای وحدت رویه انجام می‌شود؛ نتایج شامل مشخصات رأی و PDF منبع است.';
+        databaseNote.style.display = 'block';
+        sourceName.textContent = 'بانک آرای وحدت رویه دیوان عالی کشور';
+        checkedLabel.textContent = 'آرای بررسی‌شده';
+        failedLabel.textContent = 'خطا در بانک';
+        query.placeholder = 'مثال: وحدت رویه';
+        maxPages.disabled = true;
+        maxPagesLabel.textContent = 'حداکثر تعداد صفحات';
+        maxPagesHelp.textContent = 'بانک محلی شامل آرای ثبت‌شده است و صفحه‌بندی ندارد.';
+        pagesStat.style.display = 'none';
     } else {
-
-        currentSource =
-            'judgments';
-
-        abstractOption.style.display =
-            'flex';
-
-        textLabel.textContent =
-            'متن رأی';
-
-        searchHelp.textContent =
-            'می‌توانید یک یا چند گزینه را هم‌زمان انتخاب کنید. اگر فقط «عنوان» انتخاب شود، جست‌وجو محدودتر و دقیق‌تر است. برای جست‌وجوی گسترده‌تر، «پیام» یا «متن رأی» را نیز انتخاب کنید. عبارت‌های AND و NOT نیز قابل استفاده هستند.';
-
-        databaseNote.style.display =
-            'none';
-
-        sourceName.textContent =
-            'سامانه ملی آرای قضایی پژوهشگاه قوه قضاییه';
-
-        checkedLabel.textContent =
-            'آرای بررسی‌شده';
-
-        failedLabel.textContent =
-            'خطا در آرای منفرد';
-
-        query.placeholder =
-            'مثال: تصرف عدوانی';
-
-        maxPages.disabled =
-            false;
-
-        maxPagesLabel.textContent =
-            'حداکثر تعداد صفحات';
-
-        maxPagesHelp.textContent =
-            'این مقدار مشخص می‌کند حداکثر چند صفحه از نتایج آرای قضایی بررسی شود.';
-
-        pagesStat.style.display =
-            'block';
+        currentSource = 'judgments';
+        abstractOption.style.display = 'flex';
+        textLabel.textContent = 'متن رأی';
+        searchHelp.textContent = 'می‌توانید یک یا چند گزینه را هم‌زمان انتخاب کنید. اگر فقط «عنوان» انتخاب شود، جست‌وجو محدودتر و دقیق‌تر است. برای جست‌وجوی گسترده‌تر، «پیام» یا «متن رأی» را نیز انتخاب کنید. عبارت‌های AND و NOT نیز قابل استفاده هستند.';
+        databaseNote.style.display = 'none';
+        sourceName.textContent = 'سامانه ملی آرای قضایی پژوهشگاه قوه قضاییه';
+        checkedLabel.textContent = 'آرای بررسی‌شده';
+        failedLabel.textContent = 'خطا در آرای منفرد';
+        query.placeholder = 'مثال: تصرف عدوانی';
+        maxPages.disabled = false;
+        maxPagesLabel.textContent = 'حداکثر تعداد صفحات';
+        maxPagesHelp.textContent = 'این مقدار مشخص می‌کند حداکثر چند صفحه از نتایج آرای قضایی بررسی شود.';
+        pagesStat.style.display = 'block';
     }
 }
 
@@ -971,43 +920,14 @@ async function startSearch() {
     }
 
 
-    if (sourceLaws.checked) {
-
-        alert('بخش قوانین و مقررات موقتاً غیرفعال است. در حال حاضر فقط جست‌وجوی آرای قضایی فعال است.');
-        sourceJudgments.checked = true;
-        sourceLaws.checked = false;
-        updateSourceUI();
+    if (sourceLaws.checked && (!searchTitle.checked && !searchText.checked)) {
+        alert('حداقل یکی از گزینه‌های عنوان یا متن قانون را انتخاب کنید.');
         return;
+    }
 
-        if (
-            !searchTitle.checked
-            &&
-            !searchText.checked
-        ) {
-
-            alert(
-                'حداقل یکی از گزینه‌های عنوان یا متن قانون را انتخاب کنید.'
-            );
-
-            return;
-        }
-
-    } else {
-
-        if (
-            !searchTitle.checked
-            &&
-            !searchAbstract.checked
-            &&
-            !searchText.checked
-        ) {
-
-            alert(
-                'حداقل یکی از گزینه‌های عنوان، پیام یا متن رأی را انتخاب کنید.'
-            );
-
-            return;
-        }
+    if (!sourceLaws.checked && !searchTitle.checked && !searchAbstract.checked && !searchText.checked) {
+        alert('حداقل یکی از گزینه‌های عنوان یا متن رأی را انتخاب کنید.');
+        return;
     }
 
 
@@ -1036,9 +956,11 @@ async function startSearch() {
     try {
 
         const endpoint =
-            sourceLaws.checked
-                ? '/api/qavanin/search'
-                : '/api/search';
+            sourceUnification.checked
+                ? '/api/unification/search'
+                : sourceLaws.checked
+                    ? '/api/qavanin/search'
+                    : '/api/search';
 
 
         const response =
@@ -1063,7 +985,7 @@ async function startSearch() {
                                 searchTitle.checked,
 
                             search_abstract:
-                                sourceLaws.checked
+                                sourceLaws.checked || sourceUnification.checked
                                     ? false
                                     : searchAbstract.checked,
 
@@ -1071,7 +993,7 @@ async function startSearch() {
                                 searchText.checked,
 
                             max_pages:
-                                sourceLaws.checked
+                                sourceLaws.checked || sourceUnification.checked
                                     ? 1
                                     : parseInt(
                                         maxPages.value
@@ -1112,9 +1034,11 @@ async function startSearch() {
 
 
         currentSource =
-            sourceLaws.checked
-                ? 'laws'
-                : 'judgments';
+            sourceUnification.checked
+                ? 'unification'
+                : sourceLaws.checked
+                    ? 'laws'
+                    : 'judgments';
 
 
         timer =
@@ -1587,6 +1511,11 @@ sourceJudgments.addEventListener(
 
 
 sourceLaws.addEventListener(
+    'change',
+    handleSourceChange
+);
+
+sourceUnification.addEventListener(
     'change',
     handleSourceChange
 );
