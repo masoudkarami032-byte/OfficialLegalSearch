@@ -15,6 +15,8 @@ import sqlite3
 import time
 import math
 import logging
+import subprocess
+import sys
 from functools import wraps
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from contextlib import closing
@@ -25,7 +27,7 @@ from html import unescape
 
 app = Flask(__name__)
 app.logger.setLevel(logging.INFO)
-BUILD_VERSION = "2026-12-08-qavanin-playwright-browser-1"
+BUILD_VERSION = "2026-12-08-qavanin-playwright-browser-2"
 app.logger.info("JRI BUILD %s", BUILD_VERSION)
 
 BASE = 'https://ara.jri.ac.ir'
@@ -1154,7 +1156,39 @@ class QavaninBrowserClient:
         try:
             from playwright.sync_api import sync_playwright
             self._playwright = sync_playwright().start()
-            self._browser = self._playwright.chromium.launch(
+            chromium = self._playwright.chromium
+            executable = chromium.executable_path
+            if not os.path.isfile(executable):
+                app.logger.warning(
+                    'QAVANIN CHROMIUM_MISSING path=%s; installing the matching browser binary',
+                    executable
+                )
+                install_started = time.monotonic()
+                installed = subprocess.run(
+                    [sys.executable, '-m', 'playwright', 'install', 'chromium'],
+                    capture_output=True,
+                    text=True,
+                    timeout=300,
+                    check=False
+                )
+                if installed.returncode != 0:
+                    detail = (installed.stderr or installed.stdout or '').strip()[-1600:]
+                    app.logger.error(
+                        'QAVANIN CHROMIUM_INSTALL_FAILED seconds=%.1f detail=%r',
+                        time.monotonic() - install_started, detail
+                    )
+                    raise RuntimeError(
+                        'دانلود Chromium روی Render ناموفق شد. جزئیات: ' + (detail or 'بدون پیام خطا')
+                    )
+                if not os.path.isfile(executable):
+                    raise RuntimeError(
+                        'فرمان نصب Chromium موفق اعلام شد، اما فایل مرورگر در مسیر مورد انتظار ساخته نشد.'
+                    )
+                app.logger.info(
+                    'QAVANIN CHROMIUM_INSTALL_OK seconds=%.1f path=%s',
+                    time.monotonic() - install_started, executable
+                )
+            self._browser = chromium.launch(
                 headless=True,
                 args=['--no-sandbox', '--disable-dev-shm-usage']
             )
