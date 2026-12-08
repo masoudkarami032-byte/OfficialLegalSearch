@@ -25,7 +25,7 @@ from html import unescape
 
 app = Flask(__name__)
 app.logger.setLevel(logging.INFO)
-BUILD_VERSION = "2026-12-08-qavanin-official-search-5"
+BUILD_VERSION = "2026-12-08-qavanin-playwright-browser-1"
 app.logger.info("JRI BUILD %s", BUILD_VERSION)
 
 BASE = 'https://ara.jri.ac.ir'
@@ -1133,23 +1133,148 @@ def matched_in(
 # QAVANIN.IR - OFFICIAL LAWS AND REGULATIONS ENGINE
 # =========================================================
 
+_qavanin_browser_slots = threading.BoundedSemaphore(1)
+
+
+class QavaninBrowserClient:
+    """A real browser context for Qavanin pages that require JavaScript."""
+    def __init__(self):
+        self._playwright = None
+        self._browser = None
+        self._context = None
+        self._page = None
+        self._owns_slot = False
+
+    def _start(self):
+        if self._page is not None:
+            return
+        if not _qavanin_browser_slots.acquire(timeout=40):
+            raise RuntimeError('مرورگر جست‌وجوی قوانین مشغول است؛ کمی بعد دوباره تلاش کنید.')
+        self._owns_slot = True
+        try:
+            from playwright.sync_api import sync_playwright
+            self._playwright = sync_playwright().start()
+            self._browser = self._playwright.chromium.launch(
+                headless=True,
+                args=['--no-sandbox', '--disable-dev-shm-usage']
+            )
+            self._context = self._browser.new_context(
+                user_agent=(
+                    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 '
+                    '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+                ),
+                locale='fa-IR',
+                timezone_id='Asia/Tehran',
+                viewport={'width': 1365, 'height': 900},
+                extra_http_headers={
+                    'Accept-Language': 'fa-IR,fa;q=0.9,en-US;q=0.7,en;q=0.6',
+                    'Referer': QAVANIN_LIST,
+                }
+            )
+            self._page = self._context.new_page()
+            self._page.set_default_navigation_timeout(45000)
+        except Exception:
+            self.close()
+            raise
+
+    def get(self, url, *, params=None, timeout=35, allow_redirects=True):
+        self._start()
+        target = requests.Request('GET', url, params=params).prepare().url if params else url
+        document_responses = []
+
+        def remember_document(response):
+            try:
+                if response.request.resource_type == 'document':
+                    document_responses.append(response)
+            except Exception:
+                pass
+
+        self._page.on('response', remember_document)
+        try:
+            try:
+                self._page.goto(
+                    target,
+                    wait_until='domcontentloaded',
+                    timeout=max(10, int(timeout)) * 1000
+                )
+            except Exception as exc:
+                # The challenge's own reload can interrupt the first navigation.
+                message = str(exc).lower()
+                if not any(marker in message for marker in (
+                    'err_aborted', 'interrupted by another navigation',
+                    'navigation interrupted'
+                )):
+                    raise
+                app.logger.info('QAVANIN BROWSER NAVIGATION_CONTINUED type=%s', type(exc).__name__)
+
+            deadline = time.monotonic() + min(20, max(8, int(timeout)))
+            body_text = ''
+            while time.monotonic() < deadline:
+                try:
+                    body_text = self._page.locator('body').inner_text(timeout=1500)
+                except Exception:
+                    body_text = ''
+                transfer = qavanin_is_transfer_page(body_text)
+                if body_text.strip() and not transfer:
+                    break
+                self._page.wait_for_timeout(300)
+
+            html = self._page.content()
+            if qavanin_is_transfer_page(html):
+                raise RuntimeError(
+                    'مرورگر پس از اجرای جاوااسکریپت نیز صفحهٔ انتقال qavanin.ir را دریافت کرد.'
+                )
+            final_response = document_responses[-1] if document_responses else None
+            result = requests.Response()
+            result.status_code = final_response.status if final_response else 200
+            result.url = self._page.url
+            result.headers = final_response.headers if final_response else {'Content-Type': 'text/html; charset=utf-8'}
+            result._content = html.encode('utf-8')
+            result._content_consumed = True
+            result.encoding = 'utf-8'
+            result.history = []
+            app.logger.info(
+                'QAVANIN BROWSER PAGE status=%s final_path=%s bytes=%s transfer_page=%s',
+                result.status_code, urlsplit(result.url).path or '/', len(result.content),
+                qavanin_is_transfer_page(html)
+            )
+            return result
+        finally:
+            try:
+                self._page.remove_listener('response', remember_document)
+            except Exception:
+                pass
+
+    def close(self):
+        page, context, browser, playwright = self._page, self._context, self._browser, self._playwright
+        self._page = self._context = self._browser = self._playwright = None
+        try:
+            if page:
+                page.close()
+        except Exception:
+            pass
+        try:
+            if context:
+                context.close()
+        except Exception:
+            pass
+        try:
+            if browser:
+                browser.close()
+        except Exception:
+            pass
+        try:
+            if playwright:
+                playwright.stop()
+        except Exception:
+            pass
+        if self._owns_slot:
+            self._owns_slot = False
+            _qavanin_browser_slots.release()
+
+
 def make_qavanin_session():
-    session = requests.Session()
-    session.headers.update({
-        'User-Agent': (
-            'Mozilla/5.0 (Linux; Android 14) '
-            'AppleWebKit/537.36 (KHTML, like Gecko) '
-            'Chrome/153.0.0.0 Mobile Safari/537.36'
-        ),
-        'Accept': (
-            'text/html,application/xhtml+xml,application/xml;q=0.9,'
-            'image/avif,image/webp,*/*;q=0.8'
-        ),
-        'Accept-Language': 'fa-IR,fa;q=0.9,en-US;q=0.7,en;q=0.6',
-        'Referer': QAVANIN_LIST,
-        'Connection': 'keep-alive'
-    })
-    return session
+    return QavaninBrowserClient()
 
 
 
@@ -2764,7 +2889,8 @@ def search_unification():
 
 
 def qavanin_diagnostic(session=None):
-    """Return server-side reachability and parse details for official Qavanin."""
+    """Load official Qavanin in Chromium and report its rendered search page."""
+    owns_session = session is None
     session = session or make_qavanin_session()
     query = 'ماده ۱۶۲'
     report = {
@@ -2809,7 +2935,11 @@ def qavanin_diagnostic(session=None):
                 report['transfer_details']
             )
     except Exception as exc:
+        app.logger.exception('QAVANIN DIAGNOSTIC_ERROR')
         report['error'] = str(exc)
+    finally:
+        if owns_session:
+            session.close()
     return report
 
 
