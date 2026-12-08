@@ -25,7 +25,7 @@ from html import unescape
 
 app = Flask(__name__)
 app.logger.setLevel(logging.INFO)
-BUILD_VERSION = "2026-12-08-qavanin-official-search-1"
+BUILD_VERSION = "2026-12-08-qavanin-official-search-2"
 app.logger.info("JRI BUILD %s", BUILD_VERSION)
 
 BASE = 'https://ara.jri.ac.ir'
@@ -1210,7 +1210,8 @@ def qavanin_search_page(
     page=1,
     search_title=True,
     search_text=False,
-    per_page=QAVANIN_PAGE_SIZE
+    per_page=QAVANIN_PAGE_SIZE,
+    return_response=False
 ):
     """Submit a search through qavanin.ir's own public search form."""
     params = [('CAPTION', query), ('Zone', '')]
@@ -1249,15 +1250,18 @@ def qavanin_search_page(
             'qavanin.ir به‌جای نتایج جست‌وجو صفحهٔ امنیتی برگرداند؛ '
             'جست‌وجو از سرور برنامه به نتیجه نرسید.'
         )
-    return response.text
+    return response if return_response else response.text
 
 
 def parse_qavanin_results(html):
     """Read result titles, official detail URLs, dates and authorities."""
     soup = BeautifulSoup(html, 'html.parser')
     results, seen = [], set()
-    for a in soup.select('a[href*="/Law/TreeText/"][href*="IDS="]'):
+    for a in soup.find_all('a', href=True):
         href = (a.get('href') or '').strip()
+        lower_href = href.lower()
+        if 'treetext' not in lower_href or 'ids=' not in lower_href:
+            continue
         title = norm(a.get_text(' ', strip=True))
         if not href or not title:
             continue
@@ -1471,21 +1475,36 @@ def law_matched_in(law, query, search_title, search_text):
     return locations
 
 
+def qavanin_response_summary(response):
+    soup = BeautifulSoup(response.text or '', 'html.parser')
+    title = norm(soup.title.get_text(' ', strip=True)) if soup.title else ''
+    preview = norm(soup.get_text(' ', strip=True))[:350]
+    return (
+        f"HTTP {response.status_code}; URL نهایی: {response.url}; "
+        f"نوع محتوا: {response.headers.get('Content-Type', '')}; "
+        f"عنوان صفحه: {title or 'ندارد'}; پیش‌نمایش متن: {preview or 'خالی'}"
+    )
+
+
 def qavanin_worker(jid, query, max_pages, search_title, search_text):
     job = JOBS[jid]
     session = make_qavanin_session()
     page_size = QAVANIN_PAGE_SIZE
     try:
         job['message'] = 'در حال جست‌وجوی مستقیم قوانین و مقررات در qavanin.ir...'
-        first_html = qavanin_search_page(
+        first_response = qavanin_search_page(
             session, query, page=1, search_title=search_title,
-            search_text=search_text, per_page=page_size
+            search_text=search_text, per_page=page_size, return_response=True
         )
+        first_html = first_response.text
         first_items = parse_qavanin_results(first_html)
         official_total = extract_qavanin_total_results(first_html)
         if official_total is None:
             if not first_items:
-                raise RuntimeError('ساختار نتایج qavanin.ir قابل خواندن نبود؛ هیچ سندی تکمیل‌شده اعلام نشد.')
+                raise RuntimeError(
+                    'صفحهٔ جست‌وجوی qavanin.ir پاسخ داد، اما نتیجه و شمارنده از آن استخراج نشد. '
+                    + qavanin_response_summary(first_response)
+                )
             official_total = len(first_items)
         parsed_pages = extract_qavanin_total_pages(first_html)
         observed_page_size = max(1, len(first_items))
@@ -1501,7 +1520,10 @@ def qavanin_worker(jid, query, max_pages, search_title, search_text):
             job['message'] = 'سامانه رسمی qavanin.ir نتیجه‌ای برای این جست‌وجو برنگرداند.'
             return
         if not first_items:
-            raise RuntimeError('qavanin.ir تعداد نتیجه نشان داد، اما پیوند سندی از صفحه استخراج نشد.')
+            raise RuntimeError(
+                'qavanin.ir تعداد نتیجه نشان داد، اما پیوند سندی از صفحه استخراج نشد. '
+                + qavanin_response_summary(first_response)
+            )
 
         seen_urls = set()
         for page in range(1, pages_to_scan + 1):
@@ -2654,27 +2676,43 @@ def search_unification():
 
 
 def qavanin_diagnostic(session=None):
-    """Check whether the app server can query the official qavanin.ir search."""
+    """Return server-side reachability and parse details for official Qavanin."""
     session = session or make_qavanin_session()
+    query = 'ماده ۱۶۲'
     report = {
         'base': QAVANIN_BASE,
         'build': BUILD_VERSION,
-        'query': 'ماده ۱۶۲',
+        'query': query,
         'source': QAVANIN_SOURCE_NAME,
+        'http_status': None,
+        'final_url': None,
+        'content_type': None,
+        'page_title': None,
         'official_results': None,
         'sample_count': 0,
         'sample_titles': [],
+        'preview': None,
         'error': None,
     }
     try:
-        html = qavanin_search_page(
-            session, report['query'], page=1, search_title=True,
-            search_text=True, per_page=5
+        response = qavanin_search_page(
+            session, query, page=1, search_title=True,
+            search_text=True, per_page=25, return_response=True
         )
-        items = parse_qavanin_results(html)
-        report['official_results'] = extract_qavanin_total_results(html)
-        report['sample_count'] = len(items)
-        report['sample_titles'] = [row['title'] for row in items[:5]]
+        items = parse_qavanin_results(response.text)
+        report.update({
+            'http_status': response.status_code,
+            'final_url': response.url,
+            'content_type': response.headers.get('Content-Type'),
+            'page_title': (BeautifulSoup(response.text, 'html.parser').title.get_text(' ', strip=True)
+                           if BeautifulSoup(response.text, 'html.parser').title else None),
+            'official_results': extract_qavanin_total_results(response.text),
+            'sample_count': len(items),
+            'sample_titles': [row['title'] for row in items[:5]],
+            'preview': norm(BeautifulSoup(response.text, 'html.parser').get_text(' ', strip=True))[:500],
+        })
+        if report['official_results'] is None and not items:
+            report['error'] = 'درخواست رسید، اما صفحهٔ نتایج قابل تشخیص نبود.'
     except Exception as exc:
         report['error'] = str(exc)
     return report
