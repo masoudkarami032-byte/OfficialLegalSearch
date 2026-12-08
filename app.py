@@ -27,7 +27,7 @@ from html import unescape
 
 app = Flask(__name__)
 app.logger.setLevel(logging.INFO)
-BUILD_VERSION = "2026-12-08-qavanin-playwright-browser-2"
+BUILD_VERSION = "2026-12-08-qavanin-playwright-browser-3"
 app.logger.info("JRI BUILD %s", BUILD_VERSION)
 
 BASE = 'https://ara.jri.ac.ir'
@@ -1188,8 +1188,11 @@ class QavaninBrowserClient:
                     'QAVANIN CHROMIUM_INSTALL_OK seconds=%.1f path=%s',
                     time.monotonic() - install_started, executable
                 )
+            # Use full Chromium's modern headless mode rather than the separate
+            # headless shell; this executes sites that depend on browser APIs more faithfully.
             self._browser = chromium.launch(
                 headless=True,
+                channel='chromium',
                 args=['--no-sandbox', '--disable-dev-shm-usage']
             )
             self._context = self._browser.new_context(
@@ -1215,6 +1218,9 @@ class QavaninBrowserClient:
         self._start()
         target = requests.Request('GET', url, params=params).prepare().url if params else url
         document_responses = []
+        page_errors = []
+        console_errors = []
+        failed_assets = []
 
         def remember_document(response):
             try:
@@ -1223,7 +1229,28 @@ class QavaninBrowserClient:
             except Exception:
                 pass
 
+        def remember_page_error(error):
+            page_errors.append(str(error)[:400])
+
+        def remember_console(message):
+            if message.type == 'error':
+                console_errors.append(message.text[:400])
+
+        def remember_failed_request(req):
+            try:
+                if req.resource_type in ('document', 'script'):
+                    failed_assets.append({
+                        'type': req.resource_type,
+                        'url': urlsplit(req.url).path or '/',
+                        'failure': (req.failure or '')[:200],
+                    })
+            except Exception:
+                pass
+
         self._page.on('response', remember_document)
+        self._page.on('pageerror', remember_page_error)
+        self._page.on('console', remember_console)
+        self._page.on('requestfailed', remember_failed_request)
         try:
             try:
                 self._page.goto(
@@ -1255,8 +1282,25 @@ class QavaninBrowserClient:
 
             html = self._page.content()
             if qavanin_is_transfer_page(html):
+                try:
+                    cookie_names = [c.get('name', '') for c in self._context.cookies(QAVANIN_BASE)]
+                except Exception:
+                    cookie_names = []
+                try:
+                    ready_state = self._page.evaluate('document.readyState')
+                    title = self._page.title()
+                    preview = norm(self._page.locator('body').inner_text(timeout=1500))[:240]
+                except Exception:
+                    ready_state, title, preview = '', '', ''
+                app.logger.warning(
+                    'QAVANIN TRANSFER_STUCK path=%s ready=%s title=%r cookies=%s '
+                    'page_errors=%s console_errors=%s failed_assets=%s preview=%r',
+                    urlsplit(self._page.url).path or '/', ready_state, title,
+                    cookie_names, page_errors[-5:], console_errors[-5:], failed_assets[-5:], preview
+                )
                 raise RuntimeError(
-                    'مرورگر پس از اجرای جاوااسکریپت نیز صفحهٔ انتقال qavanin.ir را دریافت کرد.'
+                    'مرورگر Chromium صفحهٔ انتقال qavanin.ir را کامل نکرد؛ '
+                    'جزئیات اجرای JavaScript در لاگ Render ثبت شد.'
                 )
             final_response = document_responses[-1] if document_responses else None
             result = requests.Response()
@@ -1274,10 +1318,16 @@ class QavaninBrowserClient:
             )
             return result
         finally:
-            try:
-                self._page.remove_listener('response', remember_document)
-            except Exception:
-                pass
+            for event, callback in (
+                ('response', remember_document),
+                ('pageerror', remember_page_error),
+                ('console', remember_console),
+                ('requestfailed', remember_failed_request),
+            ):
+                try:
+                    self._page.remove_listener(event, callback)
+                except Exception:
+                    pass
 
     def close(self):
         page, context, browser, playwright = self._page, self._context, self._browser, self._playwright
