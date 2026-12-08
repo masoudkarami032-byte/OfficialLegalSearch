@@ -25,7 +25,7 @@ from html import unescape
 
 app = Flask(__name__)
 app.logger.setLevel(logging.INFO)
-BUILD_VERSION = "2026-12-05-unification-word-2"
+BUILD_VERSION = "2026-12-08-qavanin-official-search-1"
 app.logger.info("JRI BUILD %s", BUILD_VERSION)
 
 BASE = 'https://ara.jri.ac.ir'
@@ -39,11 +39,11 @@ SOURCE_NAME = 'سامانه ملی آرای قضایی پژوهشگاه قوه �
 
 PAGE_SIZE = 25
 
-QAVANIN_BASE = 'https://nezamat.ir'
+QAVANIN_BASE = 'https://qavanin.ir'
 QAVANIN_LIST = QAVANIN_BASE + '/'
 QAVANIN_SOURCE_ID = 'national_laws'
-QAVANIN_SOURCE_NAME = 'نظامات؛ مجموعه تنقیحی قوانین و مقررات'
-QAVANIN_PAGE_SIZE = 10
+QAVANIN_SOURCE_NAME = 'سامانه ملی قوانین و مقررات جمهوری اسلامی ایران (qavanin.ir)'
+QAVANIN_PAGE_SIZE = 1000
 
 UNIFICATION_SOURCE_ID = 'unification_decisions'
 UNIFICATION_SOURCE_NAME = 'بانک آرای وحدت رویه دیوان عالی کشور؛ متن بازبینی‌شده از PDFهای اصلی'
@@ -1130,9 +1130,7 @@ def matched_in(
 
 
 # =========================================================
-# NEZAMAT.IR - LAWS AND REGULATIONS ENGINE
-# The public route name /api/qavanin/search is kept unchanged so
-# the existing index.html continues to work without modification.
+# QAVANIN.IR - OFFICIAL LAWS AND REGULATIONS ENGINE
 # =========================================================
 
 def make_qavanin_session():
@@ -1156,8 +1154,8 @@ def make_qavanin_session():
 
 
 
-def qavanin_get_with_retry(session, url, *, params=None, timeout=35, attempts=7):
-    """GET from Nezamat with bounded retry/backoff.
+def qavanin_get_with_retry(session, url, *, params=None, timeout=35, attempts=4):
+    """GET from qavanin.ir with bounded retry/backoff.
 
     A catalogue page is never silently skipped: after all retries fail, the
     exception is raised so the job is reported incomplete rather than done.
@@ -1195,16 +1193,14 @@ def qavanin_get_with_retry(session, url, *, params=None, timeout=35, attempts=7)
                 pass
             delay = min(8.0, 0.6 * (2 ** (attempt - 1)))
             time.sleep(delay)
-    raise last_error or RuntimeError('ارتباط با نظامات برقرار نشد.')
+    raise last_error or RuntimeError('ارتباط با qavanin.ir برقرار نشد.')
 
 
 def qavanin_is_challenge(html):
-    # Kept for compatibility with the old engine. Nezamat does not use
-    # the ArvanCloud challenge that blocked qavanin.ir from Render.
     lower = (html or '').lower()
     return (
-        'transferring to the website' in lower
-        and 'arvancloud' in lower
+        ('transferring to the website' in lower and 'arvancloud' in lower)
+        or ('صفحه امنیتی' in lower and 'qavanin' in lower)
     )
 
 
@@ -1213,129 +1209,75 @@ def qavanin_search_page(
     query,
     page=1,
     search_title=True,
-    search_text=False
+    search_text=False,
+    per_page=QAVANIN_PAGE_SIZE
 ):
-    """Fetch a Nezamat HTML search-results page (fallback path)."""
-    params = {
-        's': query,
-        'post_type': 'post'
-    }
+    """Submit a search through qavanin.ir's own public search form."""
+    params = [('CAPTION', query), ('Zone', '')]
 
-    url = QAVANIN_LIST if page <= 1 else urljoin(
-        QAVANIN_BASE,
-        f'/page/{int(page)}/'
-    )
+    def checkbox(name, enabled):
+        if enabled:
+            params.extend(((name, 'true'), (name, 'false')))
+        else:
+            params.append((name, 'false'))
 
-    response = session.get(
-        url,
-        params=params,
-        timeout=35,
-        allow_redirects=True
+    checkbox('IsTitleSearch', search_title)
+    checkbox('IsTextSearch', search_text)
+    checkbox('_isLaw', True)
+    checkbox('_isRegulation', True)
+    checkbox('_IsVote', False)
+    checkbox('_isOpenion', False)
+    page = max(1, int(page))
+    params.extend([
+        ('SeachTextType', '3'),
+        ('fromApproveDate', ''), ('APPROVEDATE', ''),
+        ('IsTitleSubject', 'False'), ('IsMain', ''),
+        ('COMMANDNO', ''), ('fromCommandDate', ''), ('COMMANDDATE', ''),
+        ('NEWSPAPERNO', ''), ('fromNewspaperDate', ''), ('NEWSPAPERDATE', ''),
+        ('SortColumn', 'APPROVEDATE'), ('SortDesc', 'True'),
+        ('Report_ID', ''), ('PageNumber', str(page)), ('page', str(page)),
+        ('size', str(min(max(int(per_page), 1), 1000))),
+        ('txtZone', ''), ('txtSubjects', ''), ('txtExecutors', ''),
+        ('txtApprovers', ''), ('txtLawStatus', ''), ('txtLawTypes', ''),
+    ])
+    response = qavanin_get_with_retry(
+        session, QAVANIN_LIST, params=params, timeout=35, attempts=4
     )
-    response.raise_for_status()
     response.encoding = response.apparent_encoding or 'utf-8'
-
     if qavanin_is_challenge(response.text):
-        raise RuntimeError('منبع قوانین صفحه امنیتی غیرقابل پردازش برگرداند.')
-
+        raise RuntimeError(
+            'qavanin.ir به‌جای نتایج جست‌وجو صفحهٔ امنیتی برگرداند؛ '
+            'جست‌وجو از سرور برنامه به نتیجه نرسید.'
+        )
     return response.text
 
 
-def qavanin_rest_page(session, query=None, page=1, per_page=100):
-    """Enumerate Nezamat's real laws/posts collection page by page.
-
-    Diagnostic data from Nezamat confirms that the legal corpus is the
-    WordPress ``post`` collection (rest_base=posts) with about 41.9k records.
-    The user's query is intentionally NOT sent to WordPress; matching is done
-    locally so remote search ranking/candidate limits cannot truncate results.
-    """
-    url = urljoin(QAVANIN_BASE, '/wp-json/wp/v2/posts')
-    params = {
-        'page': max(1, int(page)),
-        'per_page': min(max(int(per_page), 1), 100),
-        'status': 'publish',
-        'orderby': 'date',
-        'order': 'desc',
-        '_fields': 'id,title,link'
-    }
-    response = qavanin_get_with_retry(
-        session, url, params=params, timeout=35, attempts=7
-    )
-    data = response.json()
-
-    items = []
-    seen = set()
-    for row in data if isinstance(data, list) else []:
-        href = (row.get('link') or '').strip()
-        raw_title = row.get('title') or ''
-        if isinstance(raw_title, dict):
-            raw_title = raw_title.get('rendered', '')
-        title = norm(
-            BeautifulSoup(unescape(str(raw_title)), 'html.parser')
-            .get_text(' ', strip=True)
-        )
-        if not href or not _same_nezamat_host(href):
-            continue
-        key = href.split('#', 1)[0].rstrip('/') + '/'
-        if key in seen:
-            continue
-        seen.add(key)
-        items.append({'url': key, 'title': title or 'قانون یا مقرره', 'subtype': 'post'})
-
-    def _header_int(name):
-        try:
-            return int(response.headers.get(name, '') or 0)
-        except (TypeError, ValueError):
-            return 0
-
-    return items, _header_int('X-WP-Total'), _header_int('X-WP-TotalPages')
-
-def _same_nezamat_host(url):
-    return bool(re.match(r'^https?://(?:www\.)?nezamat\.ir(?:/|$)', url, re.I))
-
-
-def get_law_links(html):
-    """Extract document links from a Nezamat results page."""
+def parse_qavanin_results(html):
+    """Read result titles, official detail URLs, dates and authorities."""
     soup = BeautifulSoup(html, 'html.parser')
-    results = []
-    seen = set()
-
-    # Prefer links inside article/result containers when present.
-    containers = soup.find_all(['article', 'main'])
-    roots = containers if containers else [soup]
-
-    for root in roots:
-        for a in root.find_all('a', href=True):
-            href = (a.get('href') or '').strip()
-            title = norm(a.get_text(' ', strip=True))
-            if not href or not title:
-                continue
-
-            url = urljoin(QAVANIN_BASE, href)
-            if not _same_nezamat_host(url):
-                continue
-
-            low = url.lower()
-            # Exclude listing, archive, category, tag, feed and utility links.
-            if any(x in low for x in (
-                '/page/', '/category/', '/tag/', '/author/', '/feed/',
-                '/wp-', '?s=', '#comment', '/comments/'
-            )):
-                continue
-            if url.rstrip('/') == QAVANIN_BASE.rstrip('/'):
-                continue
-
-            # Result titles are normally substantial. This also filters
-            # menu labels such as خانه / تماس / بعدی.
-            if len(title) < 8:
-                continue
-
-            key = url.split('#', 1)[0].rstrip('/')
-            if key in seen:
-                continue
-            seen.add(key)
-            results.append({'url': key + '/', 'title': title})
-
+    results, seen = [], set()
+    for a in soup.select('a[href*="/Law/TreeText/"][href*="IDS="]'):
+        href = (a.get('href') or '').strip()
+        title = norm(a.get_text(' ', strip=True))
+        if not href or not title:
+            continue
+        if href.lower().startswith(('qavanin.ir/', 'www.qavanin.ir/')):
+            href = 'https://' + href
+        url = urljoin(QAVANIN_BASE, href)
+        if urlsplit(url).netloc.lower() not in ('qavanin.ir', 'www.qavanin.ir'):
+            continue
+        if url in seen:
+            continue
+        seen.add(url)
+        row = a.find_parent('tr')
+        cells = row.find_all('td', recursive=False) if row else []
+        values = [norm(c.get_text(' ', strip=True)) for c in cells]
+        results.append({
+            'url': url,
+            'title': title,
+            'approval_date': values[2] if len(values) > 2 else '',
+            'authority': values[3] if len(values) > 3 else '',
+        })
     return results
 
 
@@ -1343,8 +1285,8 @@ def extract_qavanin_total_results(html):
     soup = BeautifulSoup(html, 'html.parser')
     page_text = norm(soup.get_text(' ', strip=True))
     patterns = (
+        r'تعداد\s*یافته\s*ها\s*[:：]?\s*([0-9۰-۹,٬]+)',
         r'([0-9۰-۹,٬]+)\s*نتیجه',
-        r'تعداد\s*(?:نتایج|یافته[^ ]*)\s*[:：]?\s*([0-9۰-۹,٬]+)'
     )
     for pattern in patterns:
         m = re.search(pattern, page_text)
@@ -1356,6 +1298,18 @@ def extract_qavanin_total_results(html):
         except ValueError:
             pass
     return None
+
+
+def extract_qavanin_total_pages(html):
+    text = norm(BeautifulSoup(html, 'html.parser').get_text(' ', strip=True))
+    match = re.search(r'صفحه\s*[0-9۰-۹]+\s*از\s*([0-9۰-۹,٬]+)', text)
+    if not match:
+        return None
+    value = fa_to_en(match.group(1)).replace(',', '').replace('٬', '')
+    try:
+        return max(1, int(value))
+    except ValueError:
+        return None
 
 
 def _metadata_value(text, labels):
@@ -1379,77 +1333,67 @@ def _metadata_value(text, labels):
 
 
 def fetch_law(url, session):
+    """Fetch and extract the full text from an official qavanin.ir document."""
+    absolute = urljoin(QAVANIN_BASE, url)
+    if urlsplit(absolute).netloc.lower() not in ('qavanin.ir', 'www.qavanin.ir'):
+        raise ValueError('پیوند نتیجه خارج از دامنه رسمی qavanin.ir است.')
     response = qavanin_get_with_retry(
-        session, url, timeout=35, attempts=5
+        session, absolute, timeout=35, attempts=4
     )
     response.encoding = response.apparent_encoding or 'utf-8'
-
     if qavanin_is_challenge(response.text):
-        raise RuntimeError('صفحه سند توسط لایه امنیتی قابل دریافت نیست.')
+        raise RuntimeError(
+            'qavanin.ir هنگام دریافت متن سند صفحهٔ امنیتی برگرداند.'
+        )
 
     soup = BeautifulSoup(response.text, 'html.parser')
-    for tag in soup(['script', 'style', 'noscript', 'svg', 'form']):
-        tag.decompose()
-
-    # Title: article h1 first, then document title.
     title = ''
-    for selector in ('article h1', 'main h1', 'h1.entry-title', 'h1', 'h2.entry-title'):
-        h = soup.select_one(selector)
-        if h:
-            candidate = norm(h.get_text(' ', strip=True))
-            if candidate and candidate not in ('نظامات', 'جستجو'):
-                title = candidate
-                break
-    if not title and soup.title:
-        title = norm(soup.title.get_text(' ', strip=True)).split(' – ')[0]
+    about = soup.select_one('#about')
+    if about:
+        heading = about.find(['h1', 'h2'])
+        if heading:
+            title = norm(heading.get_text(' ', strip=True))
     if not title:
-        title = 'قانون یا مقرره'
+        heading = soup.select_one('h1') or soup.select_one('title')
+        if heading:
+            title = norm(heading.get_text(' ', strip=True))
+    title = title or 'قانون یا مقرره'
 
-    # Prefer the article/main body instead of the whole page, so menus and
-    # sidebars do not pollute legal text or text-search matches.
-    content = (
-        soup.select_one('article .entry-content')
-        or soup.select_one('main .entry-content')
-        or soup.select_one('article')
-        or soup.select_one('main')
-        or soup.body
-        or soup
-    )
+    content = soup.select_one('#treeText')
+    if content is None:
+        content = soup.select_one('main') or soup.body or soup
+    for tag in content.select('script, style, noscript, svg, form, button'):
+        tag.decompose()
     body = norm(content.get_text(' ', strip=True))
-    full_text = body
+    if not body:
+        raise RuntimeError('متن سند در صفحه رسمی qavanin.ir پیدا نشد.')
 
-    # Remove a repeated heading at the start of the body.
-    if title and body.startswith(title):
-        body = norm(body[len(title):])
-
-    # Trim obvious site footer material if it leaked into the content.
-    footer_position = len(body)
-    for marker in (
-        'دیدگاهتان را بنویسید', 'ارسال دیدگاه', 'تمامی حقوق',
-        '©', 'نظامات؛ مجموعه تنقیحی'
-    ):
-        pos = body.find(marker)
-        if pos > 100 and pos < footer_position:
-            footer_position = pos
-    body = norm(body[:footer_position])
-
-    meta_text = norm(soup.get_text(' ', strip=True))
-    approval_date = _metadata_value(meta_text, ('تصویب', 'تاریخ تصویب'))
-    publication_date = _metadata_value(meta_text, ('انتشار', 'تاریخ انتشار'))
-    document_number = _metadata_value(meta_text, ('شماره',))
-    category = _metadata_value(meta_text, ('دسته',))
+    about_text = norm(about.get_text(' ', strip=True)) if about else ''
+    detail_text = norm(soup.get_text(' ', strip=True))
+    approval_date = ''
+    authority = ''
+    meta = re.search(
+        r'مصوب\s*([0-9۰-۹]{4}[/.،-][0-9۰-۹]{1,2}[/.،-][0-9۰-۹]{1,2})\s*([^\n]{0,100})',
+        about_text
+    )
+    if meta:
+        approval_date = meta.group(1).replace('.', '/').replace('،', '/')
+        authority = norm(meta.group(2))
+    number_match = re.search(r'شماره\s*(?:ابلاغ)?\s*[:：]?\s*([0-9۰-۹/.-]{3,})', detail_text)
+    document_number = number_match.group(1) if number_match else ''
 
     return {
         'url': response.url,
         'title': title,
         'abstract': '',
         'body': body,
-        'text': full_text,
+        'text': body,
         'source': QAVANIN_SOURCE_NAME,
         'approval_date': approval_date,
-        'publication_date': publication_date,
+        'publication_date': '',
         'document_number': document_number,
-        'category': category
+        'category': 'قانون یا مقرره',
+        'authority': authority,
     }
 
 
@@ -1530,158 +1474,118 @@ def law_matched_in(law, query, search_title, search_text):
 def qavanin_worker(jid, query, max_pages, search_title, search_text):
     job = JOBS[jid]
     session = make_qavanin_session()
-
+    page_size = QAVANIN_PAGE_SIZE
     try:
-        job['message'] = 'در حال پیمایش مجموعه کامل قوانین و مقررات نظامات...'
-
-        # Enumerate the COMPLETE searchable index. The user query is matched
-        # locally so Nezamat's 100-candidate remote-search cap cannot truncate
-        # the universe of documents.
-        first_items, catalog_total, catalog_pages = qavanin_rest_page(
-            session, None, page=1, per_page=100
+        job['message'] = 'در حال جست‌وجوی مستقیم قوانین و مقررات در qavanin.ir...'
+        first_html = qavanin_search_page(
+            session, query, page=1, search_title=search_title,
+            search_text=search_text, per_page=page_size
         )
+        first_items = parse_qavanin_results(first_html)
+        official_total = extract_qavanin_total_results(first_html)
+        if official_total is None:
+            if not first_items:
+                raise RuntimeError('ساختار نتایج qavanin.ir قابل خواندن نبود؛ هیچ سندی تکمیل‌شده اعلام نشد.')
+            official_total = len(first_items)
+        parsed_pages = extract_qavanin_total_pages(first_html)
+        observed_page_size = max(1, len(first_items))
+        site_pages = parsed_pages or (max(1, math.ceil(official_total / observed_page_size)) if official_total else 0)
+        pages_to_scan = min(site_pages, max(1, int(max_pages))) if site_pages else 0
+        job['official_results'] = official_total
+        job['site_total_pages'] = site_pages
+        job['total_pages'] = pages_to_scan
 
-        if not first_items:
+        if official_total == 0:
             job['status'] = 'done'
             job['progress'] = 100
-            job['total_pages'] = 0
-            job['message'] = 'فهرست قابل جست‌وجوی نظامات خالی برگردانده شد.'
+            job['message'] = 'سامانه رسمی qavanin.ir نتیجه‌ای برای این جست‌وجو برنگرداند.'
             return
+        if not first_items:
+            raise RuntimeError('qavanin.ir تعداد نتیجه نشان داد، اما پیوند سندی از صفحه استخراج نشد.')
 
-        pages_to_scan = catalog_pages or max_pages
-        job['site_total_pages'] = catalog_pages
-        job['total_pages'] = pages_to_scan
-        job['official_results'] = catalog_total
-
-        seen = set()
-
+        seen_urls = set()
         for page in range(1, pages_to_scan + 1):
-            if job['cancel']:
+            if job.get('cancel'):
                 break
-
             job['current_page'] = page
-            job['message'] = (
-                f'در حال بررسی صفحه {page} از {pages_to_scan} فهرست کامل نظامات...'
-            )
-
             if page == 1:
                 items = first_items
             else:
-                items, _, _ = qavanin_rest_page(
-                    session, None, page=page, per_page=100
+                page_html = qavanin_search_page(
+                    session, query, page=page, search_title=search_title,
+                    search_text=search_text, per_page=page_size
                 )
-
+                items = parse_qavanin_results(page_html)
+            job['completed_pages'] = page
             if not items:
+                job['message'] = f'صفحه {page} نتیجهٔ قابل‌خواندن نداشت؛ جست‌وجو ناقص است.'
                 break
 
-            new_on_page = 0
             for item in items:
-                if job['cancel']:
+                if job.get('cancel'):
                     break
-
-                url = item['url']
-                if url in seen:
+                item_url = item.get('url', '')
+                if not item_url or item_url in seen_urls:
                     continue
-                seen.add(url)
-                new_on_page += 1
+                seen_urls.add(item_url)
                 job['checked'] += 1
-
-                # Publish item-level progress. The UI may poll less frequently,
-                # but this counter proves that every record in the 100-item
-                # catalogue page is visited, not merely record 100/200/300.
-                if catalog_total:
-                    job['progress'] = min(99, round(job['checked'] / catalog_total * 100, 1))
                 job['message'] = (
-                    f'در حال بررسی سند {job["checked"]:,} از '
-                    f'{catalog_total or "?"}؛ صفحه {page} از {pages_to_scan}؛ '
-                    f'{job["found"]} نتیجه منطبق'
+                    f'در حال دریافت متن رسمی سند {job["checked"]} از '
+                    f'{official_total}؛ {job["found"]} سند به Word افزوده شده است.'
                 )
-
-                # For title-only searches the REST index already gives us the
-                # title. Avoid downloading every full document; fetch only a
-                # title candidate. For text searches we must inspect the body.
-                title_hit = search_title and matches(item.get('title', ''), query)
-                if search_title and not search_text and not title_hit:
-                    continue
-
                 try:
-                    law = fetch_law(url, session)
-                    # Keep the index title as a fallback AND as an additional
-                    # title-match source; page templates sometimes expose a
-                    # different heading than the search index.
-                    index_title = item.get('title', '')
-                    if law['title'] == 'قانون یا مقرره' and index_title:
-                        law['title'] = index_title
-
-                    law = enrich_law_sections(law)
-                    page_title_hit = search_title and matches(law.get('title', ''), query)
-                    effective_title_hit = title_hit or page_title_hit
-                    text_hit = search_text and law_matches(law, query, False, True)
-
-                    if effective_title_hit or text_hit:
-                        locations = []
-                        if effective_title_hit:
-                            locations.append('عنوان')
-                        if search_text:
-                            for loc in law_matched_in(law, query, False, True):
-                                if loc not in locations:
-                                    locations.append(loc)
-                        law['matched_in'] = locations
-                        job['results'].append(law)
-                        job['found'] = len(job['results'])
+                    law = fetch_law(item_url, session)
+                    law['approval_date'] = law.get('approval_date') or item.get('approval_date', '')
+                    law['authority'] = law.get('authority') or item.get('authority', '')
+                    law['matched_in'] = ['مطابق جست‌وجوی سامانه رسمی qavanin.ir']
+                    job['results'].append(law)
+                    job['found'] = len(job['results'])
+                except RuntimeError as exc:
+                    if 'صفحهٔ امنیتی' in str(exc):
+                        raise
+                    job['failed_items'] += 1
+                except requests.exceptions.RequestException:
+                    job['failed_items'] += 1
                 except Exception:
                     job['failed_items'] += 1
+                job['progress'] = min(99, round(job['checked'] / max(1, official_total) * 100, 1))
+                if job.get('cancel'):
+                    break
+                time.sleep(0.08)
 
-            job['completed_pages'] = page
-            job['progress'] = min(99, round(job['checked'] / max(1, catalog_total) * 100, 1)) if catalog_total else min(99, round(page / max(1, pages_to_scan) * 100, 1))
-            job['message'] = (
-                f'صفحه {page} بررسی شد؛ {job["checked"]} سند بررسی و '
-                f'{job["found"]} نتیجه منطبق یافت شده است.'
-            )
-
-            if new_on_page == 0:
-                break
-            # Be polite to Nezamat and reduce long-run connection resets.
-            time.sleep(0.20)
-
-        qnrm = norm(query)
-
-        def _law_rank(item):
-            t = norm(item.get('title', ''))
-            if t == qnrm:
-                return (0, len(t))
-            if t.startswith(qnrm):
-                return (1, len(t))
-            if qnrm in t:
-                return (2, len(t))
-            return (3, len(t))
-
-        job['results'].sort(key=_law_rank)
-        job['found'] = len(job['results'])
-
-        if job['cancel']:
+        if job.get('cancel'):
             job['status'] = 'cancelled'
             job['message'] = 'جست‌وجو به درخواست کاربر متوقف شد.'
         else:
-            job['status'] = 'done'
-            job['progress'] = 100
-            job['message'] = (
-                f'جست‌وجوی قوانین تکمیل شد. {job["checked"]} سند بررسی شد و '
-                f'{job["found"]} نتیجه منطبق یافت شد.'
+            missing_links = max(0, official_total - job['checked'])
+            if missing_links:
+                job['failed_items'] += missing_links
+            incomplete = bool(
+                pages_to_scan < site_pages
+                or job['failed_items']
+                or missing_links
             )
-
+            job['status'] = 'error' if incomplete else 'done'
+            job['progress'] = 99 if incomplete else 100
+            if pages_to_scan < site_pages:
+                reason = f'{pages_to_scan} صفحه از {site_pages} صفحه بررسی شد'
+            elif incomplete:
+                reason = f'متن {job["found"]} سند از {official_total} نتیجه دریافت شد'
+            else:
+                reason = f'هر {official_total} نتیجه بررسی و متن رسمی آن دریافت شد'
+            job['message'] = (
+                f'جست‌وجوی qavanin.ir ' + ('ناقص ماند' if incomplete else 'تکمیل شد') +
+                f'؛ {reason}. خطا/پیوند دریافت‌نشده: {job["failed_items"]}.'
+            )
     except requests.exceptions.Timeout:
         job['status'] = 'error'
-        job['message'] = 'ارتباط با منبع قوانین بیش از حد طول کشید. دوباره تلاش کنید.'
-    except requests.exceptions.RequestException as e:
+        job['message'] = 'ارتباط با qavanin.ir از سمت سرور برنامه بیش از حد طول کشید.'
+    except requests.exceptions.RequestException as exc:
         job['status'] = 'error'
-        job['message'] = (
-            f'ارتباط با نظامات پس از چند تلاش قطع شد. جست‌وجو ناقص است؛ '
-            f'{job.get("checked", 0)} سند تا این نقطه بررسی شده است. خطا: {e}'
-        )
-    except Exception as e:
+        job['message'] = f'درخواست به qavanin.ir ناموفق شد: {exc}'
+    except Exception as exc:
         job['status'] = 'error'
-        job['message'] = 'خطا در جست‌وجوی قوانین و مقررات: ' + str(e)
+        job['message'] = 'خطا در جست‌وجوی مستقیم qavanin.ir: ' + str(exc)
 
 
 # =========================================================
@@ -2230,6 +2134,8 @@ def make_doc(jid):
                 meta.append('شماره: ' + item['document_number'])
             if item.get('category'):
                 meta.append('دسته: ' + item['category'])
+            if item.get('authority'):
+                meta.append('مرجع تصویب: ' + item['authority'])
             for line in meta:
                 rtl(doc.add_paragraph(clean_xml_text(line)))
         elif item.get('abstract'):
@@ -2748,106 +2654,29 @@ def search_unification():
 
 
 def qavanin_diagnostic(session=None):
-    """Inspect Nezamat's live WordPress REST registration from Render.
-
-    This does not guess a post type. It asks /wp/v2/types which content types
-    are exposed through REST, then probes each collection's first page and
-    records the server-reported totals. It also records the generic search
-    index totals/subtypes for comparison.
-    """
+    """Check whether the app server can query the official qavanin.ir search."""
     session = session or make_qavanin_session()
     report = {
         'base': QAVANIN_BASE,
-        'types': [],
-        'search_index': {},
-        'errors': []
+        'build': BUILD_VERSION,
+        'query': 'ماده ۱۶۲',
+        'source': QAVANIN_SOURCE_NAME,
+        'official_results': None,
+        'sample_count': 0,
+        'sample_titles': [],
+        'error': None,
     }
-
     try:
-        r = session.get(
-            urljoin(QAVANIN_BASE, '/wp-json/wp/v2/types'),
-            timeout=35,
-            allow_redirects=True
+        html = qavanin_search_page(
+            session, report['query'], page=1, search_title=True,
+            search_text=True, per_page=5
         )
-        r.raise_for_status()
-        types = r.json() if isinstance(r.json(), dict) else {}
-    except Exception as e:
-        report['errors'].append('types: ' + repr(e))
-        types = {}
-
-    for slug, info in types.items():
-        if not isinstance(info, dict):
-            continue
-        rest_base = (info.get('rest_base') or slug or '').strip('/')
-        row = {
-            'slug': slug,
-            'name': info.get('name') or '',
-            'rest_base': rest_base,
-            'viewable': info.get('viewable'),
-            'total': None,
-            'total_pages': None,
-            'sample_count': 0,
-            'sample_titles': [],
-            'error': None,
-        }
-        if rest_base:
-            try:
-                rr = session.get(
-                    urljoin(QAVANIN_BASE, '/wp-json/wp/v2/' + rest_base),
-                    params={'page': 1, 'per_page': 5},
-                    timeout=35,
-                    allow_redirects=True
-                )
-                rr.raise_for_status()
-                data = rr.json()
-                if isinstance(data, list):
-                    row['sample_count'] = len(data)
-                    for item in data[:5]:
-                        if not isinstance(item, dict):
-                            continue
-                        raw = item.get('title') or item.get('name') or ''
-                        if isinstance(raw, dict):
-                            raw = raw.get('rendered', '')
-                        title = norm(BeautifulSoup(unescape(str(raw)), 'html.parser').get_text(' ', strip=True))
-                        if title:
-                            row['sample_titles'].append(title)
-                try:
-                    row['total'] = int(rr.headers.get('X-WP-Total', '') or 0)
-                except Exception:
-                    row['total'] = 0
-                try:
-                    row['total_pages'] = int(rr.headers.get('X-WP-TotalPages', '') or 0)
-                except Exception:
-                    row['total_pages'] = 0
-            except Exception as e:
-                row['error'] = repr(e)
-        report['types'].append(row)
-
-    try:
-        sr = session.get(
-            urljoin(QAVANIN_BASE, '/wp-json/wp/v2/search'),
-            params={'page': 1, 'per_page': 100, 'type': 'post', '_fields': 'id,title,url,subtype'},
-            timeout=35,
-            allow_redirects=True
-        )
-        sr.raise_for_status()
-        data = sr.json()
-        subtype_counts = {}
-        if isinstance(data, list):
-            for item in data:
-                if isinstance(item, dict):
-                    st = (item.get('subtype') or '(empty)').strip()
-                    subtype_counts[st] = subtype_counts.get(st, 0) + 1
-        report['search_index'] = {
-            'returned': len(data) if isinstance(data, list) else 0,
-            'total': int(sr.headers.get('X-WP-Total', '') or 0),
-            'total_pages': int(sr.headers.get('X-WP-TotalPages', '') or 0),
-            'subtypes_first_100': subtype_counts,
-        }
-    except Exception as e:
-        report['errors'].append('search: ' + repr(e))
-
-    report['types'].sort(key=lambda x: (-(x.get('total') or 0), x.get('slug') or ''))
+        items = parse_qavanin_results(html)
+        report['official_results'] = extract_qavanin_total_results(html)
+        report['sample_count'] = len(items)
+        report['sample_titles'] = [row['title'] for row in items[:5]]
+    except Exception as exc:
+        report['error'] = str(exc)
     return report
 
 
