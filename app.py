@@ -25,7 +25,7 @@ from html import unescape
 
 app = Flask(__name__)
 app.logger.setLevel(logging.INFO)
-BUILD_VERSION = "2026-12-10-qavanin-site-filters-2"
+BUILD_VERSION = "2026-12-10-qavanin-site-filters-3"
 app.logger.info("APP BUILD %s", BUILD_VERSION)
 
 BASE = 'https://ara.jri.ac.ir'
@@ -78,8 +78,8 @@ def fa_to_en(s):
 
     return str(s).translate(
         str.maketrans(
-            '۰۱۲۳۴۵۶۷۸۹',
-            '0123456789'
+            '۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩',
+            '01234567890123456789'
         )
     )
 
@@ -1204,6 +1204,18 @@ def qavanin_is_challenge(html):
     )
 
 
+def qavanin_response_summary(html):
+    soup = BeautifulSoup(html or '', 'html.parser')
+    title = norm(soup.title.get_text(' ', strip=True)) if soup.title else ''
+    visible_text = norm(soup.get_text(' ', strip=True))
+    return {
+        'page_title': title[:180],
+        'body_length': len(html or ''),
+        'result_link_count': len(soup.select('a[href*="/Law/TreeText/"]')),
+        'text_preview': visible_text[:700],
+    }
+
+
 def qavanin_search_page(
     session,
     query,
@@ -1216,15 +1228,19 @@ def qavanin_search_page(
     search_vote=False,
     search_opinion=False,
     search_mode='3',
-    approver='', approval_from='', approval_to='', executor='',
-    law_type_id='', law_type_label='', subject='', subject_scope='False',
+    approver='', approver_id='', approval_from='', approval_to='',
+    executor='', executor_id='', law_type_id='', law_type_label='',
+    subject='', subject_id='', subject_scope='False',
     law_status_id='', law_status_label='', is_main='',
     command_no='', command_from='', command_to='',
     newspaper_no='', newspaper_from='', newspaper_to='',
     sort_column='APPROVEDATE', sort_desc='True', report_id='', zone=''
 ):
     """Submit a search through qavanin.ir's own public search form."""
-    params = [('CAPTION', query)]
+    # Keep the query-string order and shape used by qavanin.ir's own form.
+    # Sending empty Select2 IDs or placing the hidden text fields among the
+    # visible controls makes the site treat blank advanced filters as active.
+    params = [('CAPTION', query), ('Zone', zone or '')]
 
     def checkbox(name, enabled):
         if enabled:
@@ -1241,15 +1257,25 @@ def qavanin_search_page(
     page = max(1, int(page))
     params.extend([
         ('SeachTextType', str(search_mode or '3')),
-        ('Zone', zone or ''),
+    ])
+    if approver_id:
+        params.append(('Approvers', approver_id))
+    params.extend([
         ('fromApproveDate', approval_from or ''),
         ('APPROVEDATE', approval_to or ''),
-        ('Approvers', ''), ('txtApprovers', approver or ''),
-        ('Executors', ''), ('txtExecutors', executor or ''),
-        ('lwTypes', law_type_id or ''), ('txtLawTypes', law_type_label or ''),
-        ('Subjects', ''), ('txtSubjects', subject or ''),
+    ])
+    if executor_id:
+        params.append(('Executors', executor_id))
+    if law_type_id:
+        params.append(('lwTypes', law_type_id))
+    if subject_id:
+        params.append(('Subjects', subject_id))
+    params.extend([
         ('IsTitleSubject', str(subject_scope or 'False')),
-        ('LawStatus', law_status_id or ''), ('txtLawStatus', law_status_label or ''),
+    ])
+    if law_status_id:
+        params.append(('LawStatus', law_status_id))
+    params.extend([
         ('IsMain', is_main or ''),
         ('COMMANDNO', command_no or ''),
         ('fromCommandDate', command_from or ''), ('COMMANDDATE', command_to or ''),
@@ -1260,13 +1286,22 @@ def qavanin_search_page(
         ('SortDesc', str(sort_desc or 'True')),
         ('Report_ID', report_id or ''),
         ('PageNumber', str(page)), ('page', str(page)),
-        ('size', str(min(max(int(per_page), 1), 1000))),
-        ('txtZone', ''),
+        ('size', str(min(max(int(per_page), 25), 1000))),
+        # Hidden display values are serialized after pagination by the site.
+        ('txtZone', ''), ('txtSubjects', subject or ''),
+        ('txtExecutors', executor or ''), ('txtApprovers', approver or ''),
+        ('txtLawStatus', law_status_label or ''),
+        ('txtLawTypes', law_type_label or ''),
     ])
     response = qavanin_get_with_retry(
         session, QAVANIN_LIST, params=params, timeout=35, attempts=4
     )
     response.encoding = response.apparent_encoding or 'utf-8'
+    session.qavanin_last_response = {
+        'http_status': response.status_code,
+        'content_type': response.headers.get('Content-Type', ''),
+        **qavanin_response_summary(response.text),
+    }
     if qavanin_is_challenge(response.text):
         raise RuntimeError(
             'qavanin.ir به‌جای نتایج جست‌وجو صفحهٔ امنیتی برگرداند؛ '
@@ -1517,7 +1552,14 @@ def qavanin_worker(
         official_total = extract_qavanin_total_results(first_html)
         if official_total is None:
             if not first_items:
-                raise RuntimeError('ساختار نتایج qavanin.ir قابل خواندن نبود؛ هیچ سندی تکمیل‌شده اعلام نشد.')
+                detail = getattr(session, 'qavanin_last_response', {})
+                title = detail.get('page_title') or '(بدون عنوان)'
+                preview = detail.get('text_preview') or '(صفحه متن قابل‌خواندن نداشت)'
+                raise RuntimeError(
+                    'صفحه نتایج qavanin.ir قابل‌خواندن نبود؛ '
+                    f'HTTP {detail.get("http_status", "?")}، عنوان: {title}، '
+                    f'نمونه پاسخ: {preview[:400]}'
+                )
             official_total = len(first_items)
         parsed_pages = extract_qavanin_total_pages(first_html)
         observed_page_size = max(1, len(first_items))
@@ -2737,22 +2779,24 @@ def qavanin_diagnostic(session=None):
     report = {
         'base': QAVANIN_BASE,
         'build': BUILD_VERSION,
-        'query': 'ماده ۱۶۲',
+        'query': 'ماده 33',
         'source': QAVANIN_SOURCE_NAME,
         'official_results': None,
         'sample_count': 0,
         'sample_titles': [],
+        'response': None,
         'error': None,
     }
     try:
         html = qavanin_search_page(
             session, report['query'], page=1, search_title=True,
-            search_text=True, per_page=5
+            search_text=False, per_page=25
         )
         items = parse_qavanin_results(html)
         report['official_results'] = extract_qavanin_total_results(html)
         report['sample_count'] = len(items)
         report['sample_titles'] = [row['title'] for row in items[:5]]
+        report['response'] = getattr(session, 'qavanin_last_response', None)
     except Exception as exc:
         report['error'] = str(exc)
     return report
