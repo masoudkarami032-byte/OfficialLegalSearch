@@ -62,7 +62,9 @@
         }
 
         input[type="text"],
-        input[type="number"] {
+        input[type="number"],
+        input[type="date"],
+        select {
             width: 100%;
             padding: 12px;
             border: 1px solid #bbb;
@@ -72,7 +74,9 @@
         }
 
         input[type="text"]:focus,
-        input[type="number"]:focus {
+        input[type="number"]:focus,
+        input[type="date"]:focus,
+        select:focus {
             outline: none;
             border-color: #1769aa;
             box-shadow: 0 0 0 2px rgba(23, 105, 170, .12);
@@ -101,6 +105,52 @@
             display: flex;
             gap: 18px;
             flex-wrap: wrap;
+        }
+
+        .law-advanced {
+            margin-top: 16px;
+            padding: 14px;
+            border: 1px solid #d9e1ea;
+            border-radius: 10px;
+            background: #fff;
+        }
+
+        .law-advanced summary {
+            cursor: pointer;
+            font-weight: bold;
+            color: #17365d;
+        }
+
+        .law-filter-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+            gap: 12px;
+            margin-top: 16px;
+        }
+
+        .law-filter-field label {
+            margin-bottom: 6px;
+            font-size: 13px;
+        }
+
+        .law-filter-field input,
+        .law-filter-field select {
+            width: 100%;
+            min-height: 42px;
+            padding: 9px;
+            border: 1px solid #bbb;
+            border-radius: 8px;
+            background: #fff;
+            font-family: inherit;
+            font-size: 14px;
+        }
+
+        .law-filter-help {
+            grid-column: 1 / -1;
+            margin: 0;
+            color: #666;
+            font-size: 12px;
+            line-height: 1.8;
         }
 
         .option {
@@ -372,11 +422,10 @@
                         name="source"
                         id="sourceLaws"
                         value="laws"
-                        title="جست‌وجو در سامانه رسمی qavanin.ir"
                     >
 
                     <span>
-                        قوانین و مقررات (qavanin.ir)
+                        قوانین و مقررات
                     </span>
 
                 </label>
@@ -393,6 +442,174 @@
 
             </div>
 
+        </div>
+
+
+        <div class="search-options" id="qavaninTypeOptions" style="display:none">
+            <div class="search-options-title">نوع سند در qavanin.ir</div>
+            <div class="options-row">
+                <label class="option"><input type="checkbox" id="searchLawType" checked><span>قانون</span></label>
+                <label class="option"><input type="checkbox" id="searchRegulationType"><span>مقرره</span></label>
+                <label class="option"><input type="checkbox" id="searchVoteType"><span>رأی</span></label>
+                <label class="option"><input type="checkbox" id="searchOpinionType"><span>نظر</span></label>
+            </div>
+        </div>
+
+        <div class="search-options" id="qavaninAdvancedOptions" style="display:none">
+            <details class="law-advanced" id="qavaninAdvancedDetails">
+                <summary>فیلترهای بیشتر (مطابق فرم qavanin.ir)</summary>
+                <div class="law-filter-grid">
+                    <div class="law-filter-field">
+                        <label for="qavaninSearchMode">نحوه تطبیق عبارت</label>
+                        <select id="qavaninSearchMode">
+                            <option value="1">همه واژه‌ها</option>
+                            <option value="2">عین عبارت</option>
+                            <option value="3" selected>بخشی از واژه</option>
+                            <option value="4">یکی از واژه‌ها</option>
+                        </select>
+                    </div>
+                    <div class="law-filter-field">
+                        <label for="qavaninApprover">مرجع تصویب</label>
+                        <input id="qavaninApprover" type="text" placeholder="نام مرجع را وارد کنید">
+                    </div>
+                    <div class="law-filter-field">
+                        <label for="qavaninApprovalFrom">تاریخ تصویب از</label>
+                        <input id="qavaninApprovalFrom" type="text" placeholder="۱۴۰۰/۰۱/۰۱" inputmode="numeric">
+                    </div>
+                    <div class="law-filter-field">
+                        <label for="qavaninApprovalTo">تاریخ تصویب تا</label>
+                        <input id="qavaninApprovalTo" type="text" placeholder="۱۴۰۵/۱۲/۲۹" inputmode="numeric">
+                    </div>
+                    <div class="law-filter-field">
+                        <label for="qavaninExecutor">دستگاه مجری</label>
+                        <input id="qavaninExecutor" type="text" placeholder="نام دستگاه را وارد کنید">
+                    </div>
+                    <div class="law-filter-field">
+                        <label for="qavaninLawType">نوع مصوبه</label>
+                        <select id="qavaninLawType">
+                            <option value="">همه</option>
+                            <option value="70">موافقتنامه</option>
+                            <option value="69">بخشنامه</option>
+                            <option value="68">اساسنامه</option>
+                            <option value="67">آیین‌نامه</option>
+                            <option value="66">تصمیم‌نامه</option>
+                            <option value="7">اساسنامه قانونی</option>
+                            <option value="6">آیین‌نامه قانونی</option>
+                            <option value="5">مصوبات مجلس و مجمع تشخیص مصلحت نظام</option>
+                            <option value="4">عادی</option>
+                            <option value="3">مصوبات رهبری</option>
+                            <option value="2">اساسی</option>
+                            <option value="1">مصوبات مجمع تشخیص مصلحت نظام</option>
+                        </select>
+                    </div>
+                    <div class="law-filter-field">
+                        <label for="qavaninSubject">موضوع</label>
+                        <input id="qavaninSubject" type="text" placeholder="موضوع مورد جست‌وجو">
+                    </div>
+                    <div class="law-filter-field">
+                        <label for="qavaninSubjectScope">جست‌وجوی موضوع در</label>
+                        <select id="qavaninSubjectScope">
+                            <option value="False" selected>عنوان و متن موضوع</option>
+                            <option value="True">فقط عنوان موضوع</option>
+                        </select>
+                    </div>
+                    <div class="law-filter-field">
+                        <label for="qavaninLawStatus">وضعیت مصوبه</label>
+                        <select id="qavaninLawStatus">
+                            <option value="">همه</option>
+                            <option value="15">تمدید</option>
+                            <option value="14">تنفیذ</option>
+                            <option value="9">با اجرا منتفی می‌شود</option>
+                            <option value="7">منسوخه</option>
+                            <option value="4">موقت</option>
+                            <option value="3">آزمایشی</option>
+                            <option value="1">معتبر</option>
+                        </select>
+                    </div>
+                    <div class="law-filter-field">
+                        <label for="qavaninMainStatus">اصلی یا اصلاحی</label>
+                        <select id="qavaninMainStatus">
+                            <option value="">همه</option>
+                            <option value="True">اصلی</option>
+                            <option value="False">اصلاحی</option>
+                        </select>
+                    </div>
+                    <div class="law-filter-field">
+                        <label for="qavaninCommandNo">شماره ابلاغ</label>
+                        <input id="qavaninCommandNo" type="text">
+                    </div>
+                    <div class="law-filter-field">
+                        <label for="qavaninCommandFrom">تاریخ ابلاغ از</label>
+                        <input id="qavaninCommandFrom" type="text" placeholder="۱۴۰۰/۰۱/۰۱" inputmode="numeric">
+                    </div>
+                    <div class="law-filter-field">
+                        <label for="qavaninCommandTo">تاریخ ابلاغ تا</label>
+                        <input id="qavaninCommandTo" type="text" placeholder="۱۴۰۵/۱۲/۲۹" inputmode="numeric">
+                    </div>
+                    <div class="law-filter-field">
+                        <label for="qavaninGazetteNo">شماره روزنامه رسمی</label>
+                        <input id="qavaninGazetteNo" type="text">
+                    </div>
+                    <div class="law-filter-field">
+                        <label for="qavaninGazetteFrom">تاریخ روزنامه رسمی از</label>
+                        <input id="qavaninGazetteFrom" type="text" placeholder="۱۴۰۰/۰۱/۰۱" inputmode="numeric">
+                    </div>
+                    <div class="law-filter-field">
+                        <label for="qavaninGazetteTo">تاریخ روزنامه رسمی تا</label>
+                        <input id="qavaninGazetteTo" type="text" placeholder="۱۴۰۵/۱۲/۲۹" inputmode="numeric">
+                    </div>
+                    <div class="law-filter-field">
+                        <label for="qavaninSortColumn">مرتب‌سازی بر اساس</label>
+                        <select id="qavaninSortColumn">
+                            <option value="APPROVEDATE" selected>تاریخ تصویب</option>
+                            <option value="Approver">مرجع تصویب</option>
+                            <option value="CAPTION">عنوان</option>
+                            <option value="ISLAW">قانون</option>
+                            <option value="F_CMBASETABLEID_LASTSTATUS">وضعیت</option>
+                        </select>
+                    </div>
+                    <div class="law-filter-field">
+                        <label for="qavaninSortOrder">ترتیب</label>
+                        <select id="qavaninSortOrder">
+                            <option value="True" selected>نزولی</option>
+                            <option value="False">صعودی</option>
+                        </select>
+                    </div>
+                    <div class="law-filter-field">
+                        <label for="qavaninReportId">فهرست‌های کاربردی</label>
+                        <select id="qavaninReportId">
+                            <option value="" selected>انتخاب نشده</option>
+                            <option value="1">قوانین کاربردی</option>
+                            <option value="132">سیاست‌های کلی نظام</option>
+                            <option value="113">آخرین قوانین</option>
+                            <option value="114">آخرین مقررات</option>
+                            <option value="122">معاهدات و کنوانسیون‌های بین‌المللی</option>
+                            <option value="119">موافقت‌نامه‌های بین‌المللی</option>
+                            <option value="118">اساسنامه‌ها</option>
+                            <option value="117">آیین‌نامه‌ها</option>
+                            <option value="120">بخشنامه‌های قوه قضاییه</option>
+                            <option value="115">آرای دیوان عالی کشور</option>
+                            <option value="116">آرای دیوان عدالت اداری</option>
+                            <option value="125">نظرات رئیس مجلس</option>
+                            <option value="126">نظرات مشورتی اداره کل حقوقی قوه قضاییه</option>
+                            <option value="121">قوانین منسوخ</option>
+                            <option value="123">مقررات منسوخ</option>
+                        </select>
+                    </div>
+                    <div class="law-filter-field">
+                        <label for="qavaninPageSize">تعداد نتیجه در هر صفحه</label>
+                        <select id="qavaninPageSize">
+                            <option>25</option><option>50</option><option>100</option>
+                            <option>200</option><option>500</option><option value="1000" selected>1000</option>
+                        </select>
+                    </div>
+                    <div class="law-filter-field">
+                        <label for="qavaninMaxPages">حداکثر صفحه‌هایی که دریافت شود</label>
+                        <input id="qavaninMaxPages" type="number" min="1" max="1100" value="1100">
+                    </div>
+                    <p class="law-filter-help">گزینه‌های «مرجع تصویب»، «دستگاه مجری» و «موضوع» در سایت با پیشنهادهای تکمیلی باز می‌شوند؛ این نسخه عبارت واردشده را در فیلد متن متناظر سایت می‌فرستد. تاریخ‌ها را با قالب سال/ماه/روز وارد کنید. پیش‌فرض دریافت، همهٔ صفحه‌های نتیجه است.</p>
+                </div>
+            </details>
         </div>
 
 
@@ -466,7 +683,9 @@
                 class="database-note"
                 id="databaseNote"
             >
-                جست‌وجو و دریافت متن اسناد مستقیماً از سامانه رسمی qavanin.ir انجام می‌شود.
+                جست‌وجوی قوانین از پایگاه داده قوانین و مقررات
+                نرم‌افزار انجام می‌شود. اطلاعات هر سند همراه با
+                پیوند منبع رسمی نگهداری می‌شود.
             </div>
 
         </div>
@@ -600,6 +819,11 @@
 
 
             <div class="stat">
+                <span>کل نتیجه‌های سایت</span>
+                <strong id="officialTotal">—</strong>
+            </div>
+
+            <div class="stat">
 
                 <span id="checkedLabel">
                     آرای بررسی‌شده
@@ -702,6 +926,33 @@ const sourceLaws =
 const sourceUnification =
     document.getElementById('sourceUnification');
 
+const qavaninTypeOptions =
+    document.getElementById('qavaninTypeOptions');
+
+const qavaninAdvancedOptions =
+    document.getElementById('qavaninAdvancedOptions');
+
+const qavaninAdvancedDetails =
+    document.getElementById('qavaninAdvancedDetails');
+
+const qavaninMaxPages =
+    document.getElementById('qavaninMaxPages');
+
+const qavaninPageSize =
+    document.getElementById('qavaninPageSize');
+
+const searchLawType =
+    document.getElementById('searchLawType');
+
+const searchRegulationType =
+    document.getElementById('searchRegulationType');
+
+const searchVoteType =
+    document.getElementById('searchVoteType');
+
+const searchOpinionType =
+    document.getElementById('searchOpinionType');
+
 const abstractOption =
     document.getElementById('abstractOption');
 
@@ -790,6 +1041,9 @@ const found =
 const failed =
     document.getElementById('failed');
 
+const officialTotal =
+    document.getElementById('officialTotal');
+
 
 function stopTimer() {
 
@@ -805,27 +1059,28 @@ function stopTimer() {
 function updateSourceUI() {
 
     if (sourceLaws.checked) {
-        if (currentSource !== 'laws') {
-            searchTitle.checked = true;
-            searchText.checked = true;
-        }
         currentSource = 'laws';
+        qavaninTypeOptions.style.display = 'block';
+        qavaninAdvancedOptions.style.display = 'block';
         abstractOption.style.display = 'none';
         searchAbstract.checked = false;
         textLabel.textContent = 'متن قانون';
         searchHelp.textContent = 'در بخش قوانین و مقررات می‌توانید جست‌وجو را در عنوان، متن قانون یا هر دو انجام دهید.';
         databaseNote.style.display = 'block';
-        sourceName.textContent = 'سامانه ملی قوانین و مقررات جمهوری اسلامی ایران (qavanin.ir)';
+        sourceName.textContent = 'سامانه ملی قوانین و مقررات جمهوری اسلامی ایران';
         checkedLabel.textContent = 'اسناد بررسی‌شده';
         failedLabel.textContent = 'خطا در اسناد';
         query.placeholder = 'مثال: قانون مدنی';
+        qavaninMaxPages.disabled = false;
         maxPages.disabled = true;
-        maxPagesContainer.style.display = 'block';
+        maxPagesContainer.style.display = 'none';
         maxPagesLabel.textContent = 'حداکثر تعداد صفحات';
-        maxPagesHelp.textContent = 'تعداد صفحات نتایج از سامانه رسمی دریافت می‌شود؛ همهٔ صفحه‌های مجاز بررسی می‌شوند.';
+        maxPagesHelp.textContent = 'حداکثر صفحه‌ها برای دریافت نتیجه‌های qavanin.ir.';
         pagesStat.style.display = 'none';
     } else if (sourceUnification.checked) {
         currentSource = 'unification';
+        qavaninTypeOptions.style.display = 'none';
+        qavaninAdvancedOptions.style.display = 'none';
         abstractOption.style.display = 'none';
         searchAbstract.checked = false;
         textLabel.textContent = 'متن کامل رأی';
@@ -842,6 +1097,8 @@ function updateSourceUI() {
         pagesStat.style.display = 'none';
     } else {
         currentSource = 'judgments';
+        qavaninTypeOptions.style.display = 'none';
+        qavaninAdvancedOptions.style.display = 'none';
         abstractOption.style.display = 'flex';
         textLabel.textContent = 'متن رأی';
         searchHelp.textContent = 'می‌توانید یک یا چند گزینه را هم‌زمان انتخاب کنید. اگر فقط «عنوان» انتخاب شود، جست‌وجو محدودتر و دقیق‌تر است. برای جست‌وجوی گسترده‌تر، «پیام» یا «متن رأی» را نیز انتخاب کنید. عبارت‌های AND و NOT نیز قابل استفاده هستند.';
@@ -878,6 +1135,8 @@ function resetStatus() {
 
     failed.textContent =
         '0';
+
+    officialTotal.textContent = '—';
 
     downloadBtn.style.display =
         'none';
@@ -932,6 +1191,11 @@ async function startSearch() {
         return;
     }
 
+    if (sourceLaws.checked && !searchLawType.checked && !searchRegulationType.checked && !searchVoteType.checked && !searchOpinionType.checked) {
+        alert('حداقل یکی از گزینه‌های قانون، مقرره، رأی یا نظر را انتخاب کنید.');
+        return;
+    }
+
     if (!sourceLaws.checked && !searchTitle.checked && !searchAbstract.checked && !searchText.checked) {
         alert('حداقل یکی از گزینه‌های عنوان یا متن رأی را انتخاب کنید.');
         return;
@@ -961,6 +1225,29 @@ async function startSearch() {
 
 
     try {
+
+        const qavaninFilters = sourceLaws.checked ? {
+            search_mode: document.getElementById('qavaninSearchMode').value,
+            approver: document.getElementById('qavaninApprover').value.trim(),
+            approval_from: document.getElementById('qavaninApprovalFrom').value.trim(),
+            approval_to: document.getElementById('qavaninApprovalTo').value.trim(),
+            executor: document.getElementById('qavaninExecutor').value.trim(),
+            law_type_id: document.getElementById('qavaninLawType').value,
+            subject: document.getElementById('qavaninSubject').value.trim(),
+            subject_scope: document.getElementById('qavaninSubjectScope').value,
+            law_status_id: document.getElementById('qavaninLawStatus').value,
+            is_main: document.getElementById('qavaninMainStatus').value,
+            command_no: document.getElementById('qavaninCommandNo').value.trim(),
+            command_from: document.getElementById('qavaninCommandFrom').value.trim(),
+            command_to: document.getElementById('qavaninCommandTo').value.trim(),
+            newspaper_no: document.getElementById('qavaninGazetteNo').value.trim(),
+            newspaper_from: document.getElementById('qavaninGazetteFrom').value.trim(),
+            newspaper_to: document.getElementById('qavaninGazetteTo').value.trim(),
+            sort_column: document.getElementById('qavaninSortColumn').value,
+            sort_desc: document.getElementById('qavaninSortOrder').value,
+            report_id: document.getElementById('qavaninReportId').value,
+            page_size: Number(qavaninPageSize.value)
+        } : {};
 
         const endpoint =
             sourceUnification.checked
@@ -999,9 +1286,23 @@ async function startSearch() {
                             search_text:
                                 searchText.checked,
 
+                            search_law:
+                                sourceLaws.checked && searchLawType.checked,
+
+                            search_regulation:
+                                sourceLaws.checked && searchRegulationType.checked,
+
+                            search_vote:
+                                sourceLaws.checked && searchVoteType.checked,
+
+                            search_opinion:
+                                sourceLaws.checked && searchOpinionType.checked,
+
+                            ...qavaninFilters,
+
                             max_pages:
                                 sourceLaws.checked
-                                    ? 1100
+                                    ? parseInt(qavaninMaxPages.value || '1100')
                                     : sourceUnification.checked
                                         ? 1
                                         : parseInt(
@@ -1155,13 +1456,15 @@ function checkStatus() {
             percent + '%';
 
 
-        if (currentSource === 'judgments') {
+        if (currentSource === 'judgments' || currentSource === 'laws') {
 
             pagesStat.style.display =
                 'block';
 
             pages.textContent =
-                (data.current_page || 0)
+                (currentSource === 'laws'
+                    ? (data.completed_pages || 0)
+                    : (data.current_page || 0))
                 + ' / '
                 + (data.total_pages || 0);
 
@@ -1180,6 +1483,11 @@ function checkStatus() {
 
         failed.textContent =
             data.failed_items || 0;
+
+        officialTotal.textContent =
+            data.official_results === null || data.official_results === undefined
+                ? '—'
+                : data.official_results;
 
 
         if (
