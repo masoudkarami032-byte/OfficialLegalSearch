@@ -16,7 +16,7 @@ import time
 import math
 import logging
 from functools import wraps
-from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
+from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED, as_completed
 from contextlib import closing
 
 from urllib.parse import urljoin, urlsplit, parse_qs
@@ -28,7 +28,7 @@ os.environ['PLAYWRIGHT_BROWSERS_PATH'] = '0'
 
 app = Flask(__name__)
 app.logger.setLevel(logging.INFO)
-BUILD_VERSION = "2026-12-10-qavanin-site-filters-7"
+BUILD_VERSION = "2026-12-10-qavanin-site-filters-8"
 app.logger.info("APP BUILD %s", BUILD_VERSION)
 
 BASE = 'https://ara.jri.ac.ir'
@@ -1157,7 +1157,7 @@ def make_qavanin_session():
 
 
 
-def qavanin_browser_get(url, *, params=None, timeout=120):
+def qavanin_browser_get(url, *, params=None, timeout=120, session=None):
     """Open a qavanin URL in Chromium when its edge challenge blocks requests."""
     try:
         from playwright.sync_api import sync_playwright
@@ -1230,6 +1230,13 @@ def qavanin_browser_get(url, *, params=None, timeout=120):
                             response.encoding = 'utf-8'
                             response._content = html.encode('utf-8')
                             response._qavanin_browser_response = True
+                            if session is not None:
+                                for cookie in context.cookies([QAVANIN_BASE]):
+                                    session.cookies.set(
+                                        cookie['name'], cookie['value'],
+                                        domain=cookie.get('domain', 'qavanin.ir').lstrip('.'),
+                                        path=cookie.get('path', '/')
+                                    )
                             return response
                     page.wait_for_timeout(700)
                 raise RuntimeError(
@@ -1267,7 +1274,7 @@ def qavanin_get_with_retry(session, url, *, params=None, timeout=35, attempts=4)
             if qavanin_is_challenge(response.text):
                 # Ordinary HTTP requests cannot execute the site's JavaScript challenge.
                 return qavanin_browser_get(
-                    url, params=params, timeout=max(timeout, 120)
+                    url, params=params, timeout=max(timeout, 120), session=session
                 )
             return response
         except (
@@ -1640,9 +1647,31 @@ def qavanin_worker(
 ):
     job = JOBS[jid]
     session = make_qavanin_session()
+    download_thread_local = threading.local()
+    download_sessions = []
+    download_sessions_lock = threading.Lock()
     filters = dict(filters or {})
     page_size = min(max(int(filters.pop('page_size', QAVANIN_PAGE_SIZE)), 1), 1000)
     search_options = filters
+
+    def download_session_for_thread():
+        worker_session = getattr(download_thread_local, 'session', None)
+        if worker_session is None:
+            worker_session = make_qavanin_session()
+            worker_session.cookies.update(session.cookies)
+            download_thread_local.session = worker_session
+            with download_sessions_lock:
+                download_sessions.append(worker_session)
+        return worker_session
+
+    def fetch_one_law(item):
+        worker_session = download_session_for_thread()
+        law = fetch_law(item['url'], worker_session)
+        law['approval_date'] = law.get('approval_date') or item.get('approval_date', '')
+        law['authority'] = law.get('authority') or item.get('authority', '')
+        law['matched_in'] = ['مطابق جست‌وجوی سامانه رسمی qavanin.ir']
+        return law
+
     try:
         job['message'] = 'در حال جست‌وجوی مستقیم قوانین و مقررات در qavanin.ir...'
         first_html = qavanin_search_page(
@@ -1702,37 +1731,57 @@ def qavanin_worker(
                 job['message'] = f'صفحه {page} نتیجهٔ قابل‌خواندن نداشت؛ جست‌وجو ناقص است.'
                 break
 
+            page_items = []
             for item in items:
-                if job.get('cancel'):
-                    break
                 item_url = item.get('url', '')
                 if not item_url or item_url in seen_urls:
                     continue
                 seen_urls.add(item_url)
-                job['checked'] += 1
-                job['message'] = (
-                    f'در حال دریافت متن رسمی سند {job["checked"]} از '
-                    f'{official_total}؛ {job["found"]} سند به Word افزوده شده است.'
-                )
-                try:
-                    law = fetch_law(item_url, session)
-                    law['approval_date'] = law.get('approval_date') or item.get('approval_date', '')
-                    law['authority'] = law.get('authority') or item.get('authority', '')
-                    law['matched_in'] = ['مطابق جست‌وجوی سامانه رسمی qavanin.ir']
-                    job['results'].append(law)
-                    job['found'] = len(job['results'])
-                except RuntimeError as exc:
-                    if 'صفحهٔ امنیتی' in str(exc):
-                        raise
-                    job['failed_items'] += 1
-                except requests.exceptions.RequestException:
-                    job['failed_items'] += 1
-                except Exception:
-                    job['failed_items'] += 1
-                job['progress'] = min(99, round(job['checked'] / max(1, official_total) * 100, 1))
-                if job.get('cancel'):
-                    break
-                time.sleep(0.08)
+                page_items.append(item)
+
+            if page_items:
+                completed_laws = {}
+                workers = min(2, len(page_items))
+                with ThreadPoolExecutor(
+                    max_workers=workers, thread_name_prefix='qavanin-law'
+                ) as pool:
+                    future_items = {
+                        pool.submit(fetch_one_law, item): (index, item)
+                        for index, item in enumerate(page_items)
+                    }
+                    for future in as_completed(future_items):
+                        if job.get('cancel'):
+                            for pending in future_items:
+                                pending.cancel()
+                        index, item = future_items[future]
+                        if future.cancelled():
+                            continue
+                        try:
+                            law = future.result()
+                            completed_laws[index] = law
+                        except RuntimeError as exc:
+                            if 'صفحهٔ امنیتی' in str(exc):
+                                raise
+                            job['failed_items'] += 1
+                        except requests.exceptions.RequestException:
+                            job['failed_items'] += 1
+                        except Exception:
+                            job['failed_items'] += 1
+
+                        job['checked'] += 1
+                        job['found'] = len(job['results']) + len(completed_laws)
+                        job['progress'] = min(
+                            99, round(job['checked'] / max(1, official_total) * 100, 1)
+                        )
+                        job['message'] = (
+                            f'در حال دریافت متن رسمی سند {job["checked"]} از '
+                            f'{official_total}؛ {job["found"]} سند به Word افزوده شده است.'
+                        )
+
+                # Preserve the official result order in the Word document.
+                for index in sorted(completed_laws):
+                    job['results'].append(completed_laws[index])
+                job['found'] = len(job['results'])
 
         if job.get('cancel'):
             job['status'] = 'cancelled'
@@ -1767,6 +1816,16 @@ def qavanin_worker(
     except Exception as exc:
         job['status'] = 'error'
         job['message'] = 'خطا در جست‌وجوی مستقیم qavanin.ir: ' + str(exc)
+    finally:
+        for worker_session in download_sessions:
+            try:
+                worker_session.close()
+            except Exception:
+                pass
+        try:
+            session.close()
+        except Exception:
+            pass
 
 
 # =========================================================
