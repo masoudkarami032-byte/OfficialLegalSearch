@@ -19,7 +19,7 @@ from functools import wraps
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from contextlib import closing
 
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin, urlsplit, parse_qs
 from html import unescape
 
 # Keep Playwright's browser binary beside its installed package so Render's
@@ -28,7 +28,7 @@ os.environ['PLAYWRIGHT_BROWSERS_PATH'] = '0'
 
 app = Flask(__name__)
 app.logger.setLevel(logging.INFO)
-BUILD_VERSION = "2026-12-10-qavanin-site-filters-6"
+BUILD_VERSION = "2026-12-10-qavanin-site-filters-7"
 app.logger.info("APP BUILD %s", BUILD_VERSION)
 
 BASE = 'https://ara.jri.ac.ir'
@@ -1169,6 +1169,8 @@ def qavanin_browser_get(url, *, params=None, timeout=120):
 
     target_url = requests.Request('GET', url, params=params).prepare().url
     last_body = ''
+    replayed_target = False
+    expects_search_query = any(key == 'CAPTION' for key, _ in (params or []))
     try:
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(
@@ -1207,6 +1209,20 @@ def qavanin_browser_get(url, *, params=None, timeout=120):
                     if last_body.strip() and not challenge_visible:
                         html = page.content()
                         if not qavanin_is_challenge(html):
+                            if expects_search_query and not replayed_target:
+                                # Arvan's transfer page can finish at the portal home
+                                # and drop the original query. Once its browser cookie
+                                # is set, replay the exact search URL once.
+                                replayed_target = True
+                                try:
+                                    page.goto(target_url, wait_until='domcontentloaded')
+                                except Exception:
+                                    pass
+                                continue
+                            final_query = parse_qs(urlsplit(page.url).query, keep_blank_values=True)
+                            if expects_search_query and 'CAPTION' not in final_query:
+                                page.wait_for_timeout(700)
+                                continue
                             response = requests.Response()
                             response.status_code = 200
                             response.url = page.url
@@ -1384,6 +1400,7 @@ def qavanin_search_page(
     session.qavanin_last_response = {
         'http_status': response.status_code,
         'content_type': response.headers.get('Content-Type', ''),
+        'response_url': response.url,
         **qavanin_response_summary(response.text),
     }
     if qavanin_is_challenge(response.text):
