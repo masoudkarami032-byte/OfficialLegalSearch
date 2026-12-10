@@ -15,8 +15,6 @@ import sqlite3
 import time
 import math
 import logging
-import subprocess
-import sys
 from functools import wraps
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from contextlib import closing
@@ -27,8 +25,8 @@ from html import unescape
 
 app = Flask(__name__)
 app.logger.setLevel(logging.INFO)
-BUILD_VERSION = "2026-12-08-qavanin-playwright-browser-3"
-app.logger.info("JRI BUILD %s", BUILD_VERSION)
+BUILD_VERSION = "2026-12-10-qavanin-site-filters-2"
+app.logger.info("APP BUILD %s", BUILD_VERSION)
 
 BASE = 'https://ara.jri.ac.ir'
 LIST = BASE + '/Judge/Index'
@@ -1135,230 +1133,23 @@ def matched_in(
 # QAVANIN.IR - OFFICIAL LAWS AND REGULATIONS ENGINE
 # =========================================================
 
-_qavanin_browser_slots = threading.BoundedSemaphore(1)
-
-
-class QavaninBrowserClient:
-    """A real browser context for Qavanin pages that require JavaScript."""
-    def __init__(self):
-        self._playwright = None
-        self._browser = None
-        self._context = None
-        self._page = None
-        self._owns_slot = False
-
-    def _start(self):
-        if self._page is not None:
-            return
-        if not _qavanin_browser_slots.acquire(timeout=40):
-            raise RuntimeError('مرورگر جست‌وجوی قوانین مشغول است؛ کمی بعد دوباره تلاش کنید.')
-        self._owns_slot = True
-        try:
-            from playwright.sync_api import sync_playwright
-            self._playwright = sync_playwright().start()
-            chromium = self._playwright.chromium
-            executable = chromium.executable_path
-            if not os.path.isfile(executable):
-                app.logger.warning(
-                    'QAVANIN CHROMIUM_MISSING path=%s; installing the matching browser binary',
-                    executable
-                )
-                install_started = time.monotonic()
-                installed = subprocess.run(
-                    [sys.executable, '-m', 'playwright', 'install', 'chromium'],
-                    capture_output=True,
-                    text=True,
-                    timeout=300,
-                    check=False
-                )
-                if installed.returncode != 0:
-                    detail = (installed.stderr or installed.stdout or '').strip()[-1600:]
-                    app.logger.error(
-                        'QAVANIN CHROMIUM_INSTALL_FAILED seconds=%.1f detail=%r',
-                        time.monotonic() - install_started, detail
-                    )
-                    raise RuntimeError(
-                        'دانلود Chromium روی Render ناموفق شد. جزئیات: ' + (detail or 'بدون پیام خطا')
-                    )
-                if not os.path.isfile(executable):
-                    raise RuntimeError(
-                        'فرمان نصب Chromium موفق اعلام شد، اما فایل مرورگر در مسیر مورد انتظار ساخته نشد.'
-                    )
-                app.logger.info(
-                    'QAVANIN CHROMIUM_INSTALL_OK seconds=%.1f path=%s',
-                    time.monotonic() - install_started, executable
-                )
-            # Use full Chromium's modern headless mode rather than the separate
-            # headless shell; this executes sites that depend on browser APIs more faithfully.
-            self._browser = chromium.launch(
-                headless=True,
-                channel='chromium',
-                args=['--no-sandbox', '--disable-dev-shm-usage']
-            )
-            self._context = self._browser.new_context(
-                user_agent=(
-                    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 '
-                    '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
-                ),
-                locale='fa-IR',
-                timezone_id='Asia/Tehran',
-                viewport={'width': 1365, 'height': 900},
-                extra_http_headers={
-                    'Accept-Language': 'fa-IR,fa;q=0.9,en-US;q=0.7,en;q=0.6',
-                    'Referer': QAVANIN_LIST,
-                }
-            )
-            self._page = self._context.new_page()
-            self._page.set_default_navigation_timeout(45000)
-        except Exception:
-            self.close()
-            raise
-
-    def get(self, url, *, params=None, timeout=35, allow_redirects=True):
-        self._start()
-        target = requests.Request('GET', url, params=params).prepare().url if params else url
-        document_responses = []
-        page_errors = []
-        console_errors = []
-        failed_assets = []
-
-        def remember_document(response):
-            try:
-                if response.request.resource_type == 'document':
-                    document_responses.append(response)
-            except Exception:
-                pass
-
-        def remember_page_error(error):
-            page_errors.append(str(error)[:400])
-
-        def remember_console(message):
-            if message.type == 'error':
-                console_errors.append(message.text[:400])
-
-        def remember_failed_request(req):
-            try:
-                if req.resource_type in ('document', 'script'):
-                    failed_assets.append({
-                        'type': req.resource_type,
-                        'url': urlsplit(req.url).path or '/',
-                        'failure': (req.failure or '')[:200],
-                    })
-            except Exception:
-                pass
-
-        self._page.on('response', remember_document)
-        self._page.on('pageerror', remember_page_error)
-        self._page.on('console', remember_console)
-        self._page.on('requestfailed', remember_failed_request)
-        try:
-            try:
-                self._page.goto(
-                    target,
-                    wait_until='domcontentloaded',
-                    timeout=max(10, int(timeout)) * 1000
-                )
-            except Exception as exc:
-                # The challenge's own reload can interrupt the first navigation.
-                message = str(exc).lower()
-                if not any(marker in message for marker in (
-                    'err_aborted', 'interrupted by another navigation',
-                    'navigation interrupted'
-                )):
-                    raise
-                app.logger.info('QAVANIN BROWSER NAVIGATION_CONTINUED type=%s', type(exc).__name__)
-
-            deadline = time.monotonic() + min(20, max(8, int(timeout)))
-            body_text = ''
-            while time.monotonic() < deadline:
-                try:
-                    body_text = self._page.locator('body').inner_text(timeout=1500)
-                except Exception:
-                    body_text = ''
-                transfer = qavanin_is_transfer_page(body_text)
-                if body_text.strip() and not transfer:
-                    break
-                self._page.wait_for_timeout(300)
-
-            html = self._page.content()
-            if qavanin_is_transfer_page(html):
-                try:
-                    cookie_names = [c.get('name', '') for c in self._context.cookies(QAVANIN_BASE)]
-                except Exception:
-                    cookie_names = []
-                try:
-                    ready_state = self._page.evaluate('document.readyState')
-                    title = self._page.title()
-                    preview = norm(self._page.locator('body').inner_text(timeout=1500))[:240]
-                except Exception:
-                    ready_state, title, preview = '', '', ''
-                app.logger.warning(
-                    'QAVANIN TRANSFER_STUCK path=%s ready=%s title=%r cookies=%s '
-                    'page_errors=%s console_errors=%s failed_assets=%s preview=%r',
-                    urlsplit(self._page.url).path or '/', ready_state, title,
-                    cookie_names, page_errors[-5:], console_errors[-5:], failed_assets[-5:], preview
-                )
-                raise RuntimeError(
-                    'مرورگر Chromium صفحهٔ انتقال qavanin.ir را کامل نکرد؛ '
-                    'جزئیات اجرای JavaScript در لاگ Render ثبت شد.'
-                )
-            final_response = document_responses[-1] if document_responses else None
-            result = requests.Response()
-            result.status_code = final_response.status if final_response else 200
-            result.url = self._page.url
-            result.headers = final_response.headers if final_response else {'Content-Type': 'text/html; charset=utf-8'}
-            result._content = html.encode('utf-8')
-            result._content_consumed = True
-            result.encoding = 'utf-8'
-            result.history = []
-            app.logger.info(
-                'QAVANIN BROWSER PAGE status=%s final_path=%s bytes=%s transfer_page=%s',
-                result.status_code, urlsplit(result.url).path or '/', len(result.content),
-                qavanin_is_transfer_page(html)
-            )
-            return result
-        finally:
-            for event, callback in (
-                ('response', remember_document),
-                ('pageerror', remember_page_error),
-                ('console', remember_console),
-                ('requestfailed', remember_failed_request),
-            ):
-                try:
-                    self._page.remove_listener(event, callback)
-                except Exception:
-                    pass
-
-    def close(self):
-        page, context, browser, playwright = self._page, self._context, self._browser, self._playwright
-        self._page = self._context = self._browser = self._playwright = None
-        try:
-            if page:
-                page.close()
-        except Exception:
-            pass
-        try:
-            if context:
-                context.close()
-        except Exception:
-            pass
-        try:
-            if browser:
-                browser.close()
-        except Exception:
-            pass
-        try:
-            if playwright:
-                playwright.stop()
-        except Exception:
-            pass
-        if self._owns_slot:
-            self._owns_slot = False
-            _qavanin_browser_slots.release()
-
-
 def make_qavanin_session():
-    return QavaninBrowserClient()
+    session = requests.Session()
+    session.headers.update({
+        'User-Agent': (
+            'Mozilla/5.0 (Linux; Android 14) '
+            'AppleWebKit/537.36 (KHTML, like Gecko) '
+            'Chrome/153.0.0.0 Mobile Safari/537.36'
+        ),
+        'Accept': (
+            'text/html,application/xhtml+xml,application/xml;q=0.9,'
+            'image/avif,image/webp,*/*;q=0.8'
+        ),
+        'Accept-Language': 'fa-IR,fa;q=0.9,en-US;q=0.7,en;q=0.6',
+        'Referer': QAVANIN_LIST,
+        'Connection': 'keep-alive'
+    })
+    return session
 
 
 
@@ -1371,35 +1162,10 @@ def qavanin_get_with_retry(session, url, *, params=None, timeout=35, attempts=4)
     """
     last_error = None
     retry_statuses = {408, 425, 429, 500, 502, 503, 504}
-    request_id = uuid.uuid4().hex[:10]
-    safe_path = urlsplit(url).path or '/'
     for attempt in range(1, attempts + 1):
-        started = time.monotonic()
         try:
-            app.logger.info(
-                'QAVANIN REQUEST id=%s attempt=%s path=%s timeout=%s',
-                request_id, attempt, safe_path, timeout
-            )
             response = session.get(
                 url, params=params, timeout=timeout, allow_redirects=True
-            )
-            redirect_path = ' -> '.join(
-                f'{r.status_code}:{urlsplit(r.url).path or "/"}'
-                for r in response.history
-            ) or '(none)'
-            response.encoding = response.apparent_encoding or 'utf-8'
-            soup = BeautifulSoup(response.text or '', 'html.parser')
-            page_title = norm(soup.title.get_text(' ', strip=True)) if soup.title else ''
-            body_preview = norm(soup.get_text(' ', strip=True))[:180]
-            app.logger.info(
-                'QAVANIN RESPONSE id=%s attempt=%s status=%s seconds=%.3f '
-                'bytes=%s content_type=%s final_path=%s redirects=%s '
-                'title=%r transfer_page=%s preview=%r',
-                request_id, attempt, response.status_code,
-                time.monotonic() - started, len(response.content),
-                response.headers.get('Content-Type', ''),
-                urlsplit(response.url).path or '/', redirect_path,
-                page_title, qavanin_is_transfer_page(response.text), body_preview
             )
             if response.status_code in retry_statuses:
                 raise requests.exceptions.HTTPError(
@@ -1414,13 +1180,8 @@ def qavanin_get_with_retry(session, url, *, params=None, timeout=35, attempts=4)
             requests.exceptions.HTTPError,
         ) as exc:
             last_error = exc
-            status = getattr(getattr(exc, 'response', None), 'status_code', None)
-            app.logger.warning(
-                'QAVANIN ERROR id=%s attempt=%s type=%s status=%s seconds=%.3f',
-                request_id, attempt, type(exc).__name__, status,
-                time.monotonic() - started
-            )
             # Do not retry ordinary permanent 4xx responses.
+            status = getattr(getattr(exc, 'response', None), 'status_code', None)
             if status is not None and 400 <= status < 500 and status not in retry_statuses:
                 raise
             if attempt >= attempts:
@@ -1433,53 +1194,6 @@ def qavanin_get_with_retry(session, url, *, params=None, timeout=35, attempts=4)
             delay = min(8.0, 0.6 * (2 ** (attempt - 1)))
             time.sleep(delay)
     raise last_error or RuntimeError('ارتباط با qavanin.ir برقرار نشد.')
-
-
-def qavanin_is_transfer_page(html):
-    lower = (html or '').lower()
-    return (
-        'transferring to the website' in lower
-        or 'در حال انتقال به سایت مورد نظر هستید' in (html or '')
-    )
-
-
-def qavanin_transfer_details(html):
-    """Return safe clues for diagnosing Qavanin's browser-side transfer page."""
-    soup = BeautifulSoup(html or '', 'html.parser')
-    details = {
-        'meta_refresh': [],
-        'script_sources': [],
-        'transfer_script_clues': [],
-        'form_actions': [],
-        'links': [],
-    }
-    for tag in soup.find_all('meta'):
-        if (tag.get('http-equiv') or '').strip().lower() == 'refresh':
-            details['meta_refresh'].append((tag.get('content') or '')[:300])
-    for tag in soup.find_all('script'):
-        src = (tag.get('src') or '').strip()
-        if src:
-            details['script_sources'].append(src[:300])
-        script = tag.get_text(' ', strip=True)
-        if script and re.search(r'location|redirect|window\.open|document\.referrer', script, re.I):
-            # Only keep a short, bounded excerpt; never dump the full response.
-            details['transfer_script_clues'].append(script[:7000])
-    for form in soup.find_all('form'):
-        details['form_actions'].append({
-            'action': (form.get('action') or '')[:300],
-            'method': (form.get('method') or 'get').upper(),
-        })
-    for a in soup.find_all('a', href=True):
-        href = (a.get('href') or '').strip()
-        label = norm(a.get_text(' ', strip=True))
-        if href and (label or href.startswith(('http://', 'https://', '/'))):
-            details['links'].append({'text': label[:120], 'href': href[:300]})
-        if len(details['links']) >= 12:
-            break
-    for key in ('script_sources', 'transfer_script_clues', 'meta_refresh'):
-        details[key] = details[key][:8]
-    details['form_actions'] = details['form_actions'][:8]
-    return details
 
 
 def qavanin_is_challenge(html):
@@ -1497,10 +1211,20 @@ def qavanin_search_page(
     search_title=True,
     search_text=False,
     per_page=QAVANIN_PAGE_SIZE,
-    return_response=False
+    search_law=True,
+    search_regulation=False,
+    search_vote=False,
+    search_opinion=False,
+    search_mode='3',
+    approver='', approval_from='', approval_to='', executor='',
+    law_type_id='', law_type_label='', subject='', subject_scope='False',
+    law_status_id='', law_status_label='', is_main='',
+    command_no='', command_from='', command_to='',
+    newspaper_no='', newspaper_from='', newspaper_to='',
+    sort_column='APPROVEDATE', sort_desc='True', report_id='', zone=''
 ):
     """Submit a search through qavanin.ir's own public search form."""
-    params = [('CAPTION', query), ('Zone', '')]
+    params = [('CAPTION', query)]
 
     def checkbox(name, enabled):
         if enabled:
@@ -1510,22 +1234,34 @@ def qavanin_search_page(
 
     checkbox('IsTitleSearch', search_title)
     checkbox('IsTextSearch', search_text)
-    checkbox('_isLaw', True)
-    checkbox('_isRegulation', True)
-    checkbox('_IsVote', False)
-    checkbox('_isOpenion', False)
+    checkbox('_isLaw', search_law)
+    checkbox('_isRegulation', search_regulation)
+    checkbox('_IsVote', search_vote)
+    checkbox('_isOpenion', search_opinion)
     page = max(1, int(page))
     params.extend([
-        ('SeachTextType', '3'),
-        ('fromApproveDate', ''), ('APPROVEDATE', ''),
-        ('IsTitleSubject', 'False'), ('IsMain', ''),
-        ('COMMANDNO', ''), ('fromCommandDate', ''), ('COMMANDDATE', ''),
-        ('NEWSPAPERNO', ''), ('fromNewspaperDate', ''), ('NEWSPAPERDATE', ''),
-        ('SortColumn', 'APPROVEDATE'), ('SortDesc', 'True'),
-        ('Report_ID', ''), ('PageNumber', str(page)), ('page', str(page)),
+        ('SeachTextType', str(search_mode or '3')),
+        ('Zone', zone or ''),
+        ('fromApproveDate', approval_from or ''),
+        ('APPROVEDATE', approval_to or ''),
+        ('Approvers', ''), ('txtApprovers', approver or ''),
+        ('Executors', ''), ('txtExecutors', executor or ''),
+        ('lwTypes', law_type_id or ''), ('txtLawTypes', law_type_label or ''),
+        ('Subjects', ''), ('txtSubjects', subject or ''),
+        ('IsTitleSubject', str(subject_scope or 'False')),
+        ('LawStatus', law_status_id or ''), ('txtLawStatus', law_status_label or ''),
+        ('IsMain', is_main or ''),
+        ('COMMANDNO', command_no or ''),
+        ('fromCommandDate', command_from or ''), ('COMMANDDATE', command_to or ''),
+        ('NEWSPAPERNO', newspaper_no or ''),
+        ('fromNewspaperDate', newspaper_from or ''),
+        ('NEWSPAPERDATE', newspaper_to or ''),
+        ('SortColumn', sort_column or 'APPROVEDATE'),
+        ('SortDesc', str(sort_desc or 'True')),
+        ('Report_ID', report_id or ''),
+        ('PageNumber', str(page)), ('page', str(page)),
         ('size', str(min(max(int(per_page), 1), 1000))),
-        ('txtZone', ''), ('txtSubjects', ''), ('txtExecutors', ''),
-        ('txtApprovers', ''), ('txtLawStatus', ''), ('txtLawTypes', ''),
+        ('txtZone', ''),
     ])
     response = qavanin_get_with_retry(
         session, QAVANIN_LIST, params=params, timeout=35, attempts=4
@@ -1536,18 +1272,15 @@ def qavanin_search_page(
             'qavanin.ir به‌جای نتایج جست‌وجو صفحهٔ امنیتی برگرداند؛ '
             'جست‌وجو از سرور برنامه به نتیجه نرسید.'
         )
-    return response if return_response else response.text
+    return response.text
 
 
 def parse_qavanin_results(html):
     """Read result titles, official detail URLs, dates and authorities."""
     soup = BeautifulSoup(html, 'html.parser')
     results, seen = [], set()
-    for a in soup.find_all('a', href=True):
+    for a in soup.select('a[href*="/Law/TreeText/"][href*="IDS="]'):
         href = (a.get('href') or '').strip()
-        lower_href = href.lower()
-        if 'treetext' not in lower_href or 'ids=' not in lower_href:
-            continue
         title = norm(a.get_text(' ', strip=True))
         if not href or not title:
             continue
@@ -1761,42 +1494,30 @@ def law_matched_in(law, query, search_title, search_text):
     return locations
 
 
-def qavanin_response_summary(response):
-    soup = BeautifulSoup(response.text or '', 'html.parser')
-    title = norm(soup.title.get_text(' ', strip=True)) if soup.title else ''
-    preview = norm(soup.get_text(' ', strip=True))[:350]
-    return (
-        f"HTTP {response.status_code}; URL نهایی: {response.url}; "
-        f"نوع محتوا: {response.headers.get('Content-Type', '')}; "
-        f"عنوان صفحه: {title or 'ندارد'}; پیش‌نمایش متن: {preview or 'خالی'}"
-    )
-
-
-def qavanin_worker(jid, query, max_pages, search_title, search_text):
+def qavanin_worker(
+    jid, query, max_pages, search_title, search_text,
+    search_law=True, search_regulation=False,
+    search_vote=False, search_opinion=False, filters=None
+):
     job = JOBS[jid]
     session = make_qavanin_session()
-    page_size = QAVANIN_PAGE_SIZE
+    filters = dict(filters or {})
+    page_size = min(max(int(filters.pop('page_size', QAVANIN_PAGE_SIZE)), 1), 1000)
+    search_options = filters
     try:
         job['message'] = 'در حال جست‌وجوی مستقیم قوانین و مقررات در qavanin.ir...'
-        first_response = qavanin_search_page(
+        first_html = qavanin_search_page(
             session, query, page=1, search_title=search_title,
-            search_text=search_text, per_page=page_size, return_response=True
+            search_text=search_text, per_page=page_size,
+            search_law=search_law, search_regulation=search_regulation,
+            search_vote=search_vote, search_opinion=search_opinion,
+            **search_options
         )
-        first_html = first_response.text
         first_items = parse_qavanin_results(first_html)
         official_total = extract_qavanin_total_results(first_html)
-        app.logger.info(
-            'QAVANIN SEARCH_PARSE job=%s page=1 status=%s results=%s '
-            'official_total=%s final_path=%s',
-            jid, first_response.status_code, len(first_items), official_total,
-            urlsplit(first_response.url).path or '/'
-        )
         if official_total is None:
             if not first_items:
-                raise RuntimeError(
-                    'صفحهٔ جست‌وجوی qavanin.ir پاسخ داد، اما نتیجه و شمارنده از آن استخراج نشد. '
-                    + qavanin_response_summary(first_response)
-                )
+                raise RuntimeError('ساختار نتایج qavanin.ir قابل خواندن نبود؛ هیچ سندی تکمیل‌شده اعلام نشد.')
             official_total = len(first_items)
         parsed_pages = extract_qavanin_total_pages(first_html)
         observed_page_size = max(1, len(first_items))
@@ -1812,10 +1533,7 @@ def qavanin_worker(jid, query, max_pages, search_title, search_text):
             job['message'] = 'سامانه رسمی qavanin.ir نتیجه‌ای برای این جست‌وجو برنگرداند.'
             return
         if not first_items:
-            raise RuntimeError(
-                'qavanin.ir تعداد نتیجه نشان داد، اما پیوند سندی از صفحه استخراج نشد. '
-                + qavanin_response_summary(first_response)
-            )
+            raise RuntimeError('qavanin.ir تعداد نتیجه نشان داد، اما پیوند سندی از صفحه استخراج نشد.')
 
         seen_urls = set()
         for page in range(1, pages_to_scan + 1):
@@ -1827,7 +1545,10 @@ def qavanin_worker(jid, query, max_pages, search_title, search_text):
             else:
                 page_html = qavanin_search_page(
                     session, query, page=page, search_title=search_title,
-                    search_text=search_text, per_page=page_size
+                    search_text=search_text, per_page=page_size,
+                    search_law=search_law, search_regulation=search_regulation,
+                    search_vote=search_vote, search_opinion=search_opinion,
+                    **search_options
                 )
                 items = parse_qavanin_results(page_html)
             job['completed_pages'] = page
@@ -1892,19 +1613,14 @@ def qavanin_worker(jid, query, max_pages, search_title, search_text):
                 f'؛ {reason}. خطا/پیوند دریافت‌نشده: {job["failed_items"]}.'
             )
     except requests.exceptions.Timeout:
-        app.logger.exception('QAVANIN JOB_TIMEOUT job=%s', jid)
         job['status'] = 'error'
         job['message'] = 'ارتباط با qavanin.ir از سمت سرور برنامه بیش از حد طول کشید.'
     except requests.exceptions.RequestException as exc:
-        app.logger.exception('QAVANIN JOB_REQUEST_ERROR job=%s', jid)
         job['status'] = 'error'
         job['message'] = f'درخواست به qavanin.ir ناموفق شد: {exc}'
     except Exception as exc:
-        app.logger.exception('QAVANIN JOB_ERROR job=%s', jid)
         job['status'] = 'error'
         job['message'] = 'خطا در جست‌وجوی مستقیم qavanin.ir: ' + str(exc)
-    finally:
-        session.close()
 
 
 # =========================================================
@@ -2403,6 +2119,49 @@ def make_doc(jid):
                       'متن کامل سند + تحقیق/تنقیح/مرتبط' if is_laws else 'متن رأی')
 
     rtl(doc.add_paragraph(clean_xml_text('محل جست‌وجو: ' + '، '.join(places))))
+    if is_laws:
+        document_types = [
+            label for key, label in (
+                ('search_law', 'قانون'), ('search_regulation', 'مقرره'),
+                ('search_vote', 'رأی'), ('search_opinion', 'نظر')
+            ) if job.get(key)
+        ]
+        rtl(doc.add_paragraph(clean_xml_text(
+            'نوع سند: ' + ('، '.join(document_types) or '—')
+        )))
+        if job.get('official_results') is not None:
+            rtl(doc.add_paragraph(clean_xml_text(
+                'کل نتیجه‌های اعلام‌شده در سایت: ' + fa_digits(job['official_results'])
+            )))
+        qf = job.get('qavanin_filters') or {}
+        filter_labels = {
+            'search_mode': ('نحوه تطبیق', {'1': 'همه واژه‌ها', '2': 'عین عبارت', '3': 'بخشی از واژه', '4': 'یکی از واژه‌ها'}),
+            'approver': ('مرجع تصویب', None),
+            'approval_from': ('تاریخ تصویب از', None),
+            'approval_to': ('تاریخ تصویب تا', None),
+            'executor': ('دستگاه مجری', None),
+            'law_type_label': ('نوع مصوبه', None),
+            'subject': ('موضوع', None),
+            'subject_scope': ('محدوده جست‌وجوی موضوع', {'False': 'عنوان و متن موضوع', 'True': 'فقط عنوان موضوع'}),
+            'law_status_label': ('وضعیت مصوبه', None),
+            'is_main': ('اصلی/اصلاحی', {'True': 'اصلی', 'False': 'اصلاحی'}),
+            'command_no': ('شماره ابلاغ', None),
+            'command_from': ('تاریخ ابلاغ از', None),
+            'command_to': ('تاریخ ابلاغ تا', None),
+            'newspaper_no': ('شماره روزنامه رسمی', None),
+            'newspaper_from': ('تاریخ روزنامه رسمی از', None),
+            'newspaper_to': ('تاریخ روزنامه رسمی تا', None),
+            'sort_column': ('مرتب‌سازی بر اساس', {'APPROVEDATE': 'تاریخ تصویب', 'Approver': 'مرجع تصویب', 'CAPTION': 'عنوان', 'ISLAW': 'قانون', 'F_CMBASETABLEID_LASTSTATUS': 'وضعیت'}),
+            'sort_desc': ('ترتیب مرتب‌سازی', {'True': 'نزولی', 'False': 'صعودی'}),
+            'report_id': ('کد فهرست کاربردی', None),
+            'page_size': ('تعداد نتیجه در هر صفحه', None)
+        }
+        for key, (label, values) in filter_labels.items():
+            value = qf.get(key)
+            if value in (None, ''):
+                continue
+            shown = values.get(str(value), str(value)) if values else str(value)
+            rtl(doc.add_paragraph(clean_xml_text(f'{label}: {shown}')))
     checked_label = 'رکوردهای بانک بررسی‌شده' if is_unification else ('اسناد بررسی‌شده' if is_laws else 'آرای بررسی‌شده')
     rtl(doc.add_paragraph(clean_xml_text(f"تعداد نتایج منطبق: {fa_digits(len(job['results']))}")))
     rtl(doc.add_paragraph(clean_xml_text(f"{checked_label}: {fa_digits(job['checked'])}")))
@@ -2973,57 +2732,29 @@ def search_unification():
 
 
 def qavanin_diagnostic(session=None):
-    """Load official Qavanin in Chromium and report its rendered search page."""
-    owns_session = session is None
+    """Check whether the app server can query the official qavanin.ir search."""
     session = session or make_qavanin_session()
-    query = 'ماده ۱۶۲'
     report = {
         'base': QAVANIN_BASE,
         'build': BUILD_VERSION,
-        'query': query,
+        'query': 'ماده ۱۶۲',
         'source': QAVANIN_SOURCE_NAME,
-        'http_status': None,
-        'final_url': None,
-        'content_type': None,
-        'page_title': None,
         'official_results': None,
         'sample_count': 0,
         'sample_titles': [],
-        'preview': None,
         'error': None,
     }
     try:
-        response = qavanin_search_page(
-            session, query, page=1, search_title=True,
-            search_text=True, per_page=25, return_response=True
+        html = qavanin_search_page(
+            session, report['query'], page=1, search_title=True,
+            search_text=True, per_page=5
         )
-        items = parse_qavanin_results(response.text)
-        report.update({
-            'http_status': response.status_code,
-            'final_url': response.url,
-            'content_type': response.headers.get('Content-Type'),
-            'page_title': (BeautifulSoup(response.text, 'html.parser').title.get_text(' ', strip=True)
-                           if BeautifulSoup(response.text, 'html.parser').title else None),
-            'official_results': extract_qavanin_total_results(response.text),
-            'sample_count': len(items),
-            'sample_titles': [row['title'] for row in items[:5]],
-            'preview': norm(BeautifulSoup(response.text, 'html.parser').get_text(' ', strip=True))[:500],
-            'transfer_details': qavanin_transfer_details(response.text)
-                if qavanin_is_transfer_page(response.text) else None,
-        })
-        if report['official_results'] is None and not items:
-            report['error'] = 'درخواست رسید، اما صفحهٔ نتایج قابل تشخیص نبود.'
-        if report.get('transfer_details'):
-            app.logger.warning(
-                'QAVANIN DIAGNOSTIC_TRANSFER details=%s',
-                report['transfer_details']
-            )
+        items = parse_qavanin_results(html)
+        report['official_results'] = extract_qavanin_total_results(html)
+        report['sample_count'] = len(items)
+        report['sample_titles'] = [row['title'] for row in items[:5]]
     except Exception as exc:
-        app.logger.exception('QAVANIN DIAGNOSTIC_ERROR')
         report['error'] = str(exc)
-    finally:
-        if owns_session:
-            session.close()
     return report
 
 
@@ -3042,6 +2773,76 @@ def start_qavanin():
     query = (data.get('query') or '').strip()
     search_title = bool(data.get('search_title', True))
     search_text = bool(data.get('search_text', False))
+    search_law = bool(data.get('search_law', True))
+    search_regulation = bool(data.get('search_regulation', False))
+    search_vote = bool(data.get('search_vote', False))
+    search_opinion = bool(data.get('search_opinion', False))
+
+    def filter_text(key, limit=180):
+        value = data.get(key, '')
+        if value is None:
+            return ''
+        return str(value).strip()[:limit]
+
+    search_mode = filter_text('search_mode', 2)
+    if search_mode not in {'1', '2', '3', '4'}:
+        search_mode = '3'
+
+    law_type_labels = {
+        '70': 'موافقتنامه', '69': 'بخشنامه', '68': 'اساسنامه',
+        '67': 'آیین نامه', '66': 'تصمیم نامه', '7': 'اساسنامه قانونی',
+        '6': 'آیین نامه قانونی', '5': 'مصوبات "مجلس-مجمع تشخیص مصلحت نظام"',
+        '4': 'عادی', '3': 'مصوبات "رهبری"', '2': 'اساسی',
+        '1': 'مصوبات "مجمع تشخیص مصلحت نظام "'
+    }
+    law_status_labels = {
+        '15': 'تمدید', '14': 'تنفیذ', '9': 'بااجرامنتفي مي شود',
+        '7': 'منسوخه', '4': 'موقت', '3': 'آزمايشي', '1': 'معتبر'
+    }
+    sort_columns = {
+        'APPROVEDATE', 'Approver', 'CAPTION', 'ISLAW',
+        'F_CMBASETABLEID_LASTSTATUS'
+    }
+    report_ids = {
+        '1', '132', '113', '114', '122', '119', '118', '117',
+        '120', '115', '116', '125', '126', '121', '123'
+    }
+    law_type_id = filter_text('law_type_id', 4)
+    law_status_id = filter_text('law_status_id', 4)
+    sort_column = filter_text('sort_column', 40)
+    sort_desc = filter_text('sort_desc', 5)
+    report_id = filter_text('report_id', 5)
+    subject_scope = filter_text('subject_scope', 5)
+    is_main = filter_text('is_main', 5)
+    try:
+        page_size = int(data.get('page_size', QAVANIN_PAGE_SIZE))
+    except (TypeError, ValueError):
+        page_size = QAVANIN_PAGE_SIZE
+
+    filters = {
+        'search_mode': search_mode,
+        'approver': filter_text('approver'),
+        'approval_from': filter_text('approval_from', 20),
+        'approval_to': filter_text('approval_to', 20),
+        'executor': filter_text('executor'),
+        'law_type_id': law_type_id if law_type_id in law_type_labels else '',
+        'law_type_label': law_type_labels.get(law_type_id, ''),
+        'subject': filter_text('subject'),
+        'subject_scope': subject_scope if subject_scope in {'False', 'True'} else 'False',
+        'law_status_id': law_status_id if law_status_id in law_status_labels else '',
+        'law_status_label': law_status_labels.get(law_status_id, ''),
+        'is_main': is_main if is_main in {'False', 'True'} else '',
+        'command_no': filter_text('command_no', 80),
+        'command_from': filter_text('command_from', 20),
+        'command_to': filter_text('command_to', 20),
+        'newspaper_no': filter_text('newspaper_no', 80),
+        'newspaper_from': filter_text('newspaper_from', 20),
+        'newspaper_to': filter_text('newspaper_to', 20),
+        'sort_column': sort_column if sort_column in sort_columns else 'APPROVEDATE',
+        'sort_desc': sort_desc if sort_desc in {'True', 'False'} else 'True',
+        'report_id': report_id if report_id in report_ids else '',
+        'page_size': min(max(page_size, 1), 1000)
+    }
 
     if not query:
         return jsonify(error='عبارت جست‌وجو الزامی است'), 400
@@ -3049,6 +2850,11 @@ def start_qavanin():
     if not (search_title or search_text):
         return jsonify(
             error='حداقل یکی از گزینه‌های عنوان یا متن قانون را انتخاب کنید.'
+        ), 400
+
+    if not (search_law or search_regulation or search_vote or search_opinion):
+        return jsonify(
+            error='حداقل یکی از گزینه‌های قانون، مقرره، رأی یا نظر را انتخاب کنید.'
         ), 400
 
     try:
@@ -3068,6 +2874,11 @@ def start_qavanin():
         'search_title': search_title,
         'search_abstract': False,
         'search_text': search_text,
+        'search_law': search_law,
+        'search_regulation': search_regulation,
+        'search_vote': search_vote,
+        'search_opinion': search_opinion,
+        'qavanin_filters': filters,
         'status': 'running',
         'cancel': False,
         'checked': 0,
@@ -3090,7 +2901,12 @@ def start_qavanin():
             query,
             max_pages,
             search_title,
-            search_text
+            search_text,
+            search_law,
+            search_regulation,
+            search_vote,
+            search_opinion,
+            filters
         ),
         daemon=True
     ).start()
@@ -3124,6 +2940,12 @@ def status(jid):
 
         source_name=
             job['source_name'],
+
+        official_results=
+            job.get('official_results'),
+
+        site_total_pages=
+            job.get('site_total_pages', 0),
 
         status=
             job['status'],
