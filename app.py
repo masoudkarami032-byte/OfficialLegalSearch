@@ -25,7 +25,7 @@ from html import unescape
 
 app = Flask(__name__)
 app.logger.setLevel(logging.INFO)
-BUILD_VERSION = "2026-12-10-qavanin-site-filters-3"
+BUILD_VERSION = "2026-12-10-qavanin-site-filters-4"
 app.logger.info("APP BUILD %s", BUILD_VERSION)
 
 BASE = 'https://ara.jri.ac.ir'
@@ -1154,6 +1154,79 @@ def make_qavanin_session():
 
 
 
+def qavanin_browser_get(url, *, params=None, timeout=45):
+    """Open a qavanin URL in Chromium when its edge challenge blocks requests."""
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError as exc:
+        raise RuntimeError(
+            'qavanin.ir صفحهٔ امنیتی آروان‌کلاد را برگرداند و Playwright نصب نیست. '
+            'وابستگی Playwright و Chromium باید در Render نصب شود.'
+        ) from exc
+
+    target_url = requests.Request('GET', url, params=params).prepare().url
+    last_body = ''
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(
+                headless=True,
+                args=['--no-sandbox', '--disable-dev-shm-usage'],
+            )
+            try:
+                context = browser.new_context(
+                    locale='fa-IR',
+                    user_agent=(
+                        'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 '
+                        '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+                    ),
+                    extra_http_headers={'Accept-Language': 'fa-IR,fa;q=0.9,en;q=0.7'},
+                )
+                page = context.new_page()
+                page.set_default_navigation_timeout(max(15000, int(timeout * 1000)))
+                try:
+                    page.goto(target_url, wait_until='domcontentloaded')
+                except Exception:
+                    # The challenge may navigate while the first document loads.
+                    pass
+
+                deadline = time.monotonic() + min(max(timeout, 20), 60)
+                while time.monotonic() < deadline:
+                    try:
+                        last_body = page.locator('body').inner_text(timeout=3000)
+                    except Exception:
+                        last_body = ''
+                    body_lower = last_body.lower()
+                    challenge_visible = (
+                        'transferring to the website' in body_lower
+                        or 'در حال انتقال به سایت' in body_lower
+                        or 'صفحه امنیتی' in body_lower
+                    )
+                    if last_body.strip() and not challenge_visible:
+                        html = page.content()
+                        if not qavanin_is_challenge(html):
+                            response = requests.Response()
+                            response.status_code = 200
+                            response.url = page.url
+                            response.headers['Content-Type'] = 'text/html; charset=utf-8'
+                            response.encoding = 'utf-8'
+                            response._content = html.encode('utf-8')
+                            response._qavanin_browser_response = True
+                            return response
+                    page.wait_for_timeout(700)
+                raise RuntimeError(
+                    'مرورگر خودکار نیز از صفحهٔ امنیتی qavanin.ir عبور نکرد. '
+                    f'نمونه پاسخ مرورگر: {norm(last_body)[:350] or "صفحه خالی بود"}'
+                )
+            finally:
+                browser.close()
+    except RuntimeError:
+        raise
+    except Exception as exc:
+        raise RuntimeError(
+            f'اجرای مرورگر Chromium برای qavanin.ir ناموفق بود: {exc}'
+        ) from exc
+
+
 def qavanin_get_with_retry(session, url, *, params=None, timeout=35, attempts=4):
     """GET from qavanin.ir with bounded retry/backoff.
 
@@ -1172,6 +1245,11 @@ def qavanin_get_with_retry(session, url, *, params=None, timeout=35, attempts=4)
                     f'temporary HTTP {response.status_code}', response=response
                 )
             response.raise_for_status()
+            if qavanin_is_challenge(response.text):
+                # Ordinary HTTP requests cannot execute the site's JavaScript challenge.
+                return qavanin_browser_get(
+                    url, params=params, timeout=max(timeout, 45)
+                )
             return response
         except (
             requests.exceptions.ConnectionError,
@@ -1199,7 +1277,7 @@ def qavanin_get_with_retry(session, url, *, params=None, timeout=35, attempts=4)
 def qavanin_is_challenge(html):
     lower = (html or '').lower()
     return (
-        ('transferring to the website' in lower and 'arvancloud' in lower)
+        'transferring to the website' in lower
         or ('صفحه امنیتی' in lower and 'qavanin' in lower)
     )
 
@@ -1296,7 +1374,10 @@ def qavanin_search_page(
     response = qavanin_get_with_retry(
         session, QAVANIN_LIST, params=params, timeout=35, attempts=4
     )
-    response.encoding = response.apparent_encoding or 'utf-8'
+    response.encoding = (
+        'utf-8' if getattr(response, '_qavanin_browser_response', False)
+        else (response.apparent_encoding or 'utf-8')
+    )
     session.qavanin_last_response = {
         'http_status': response.status_code,
         'content_type': response.headers.get('Content-Type', ''),
@@ -1398,7 +1479,10 @@ def fetch_law(url, session):
     response = qavanin_get_with_retry(
         session, absolute, timeout=35, attempts=4
     )
-    response.encoding = response.apparent_encoding or 'utf-8'
+    response.encoding = (
+        'utf-8' if getattr(response, '_qavanin_browser_response', False)
+        else (response.apparent_encoding or 'utf-8')
+    )
     if qavanin_is_challenge(response.text):
         raise RuntimeError(
             'qavanin.ir هنگام دریافت متن سند صفحهٔ امنیتی برگرداند.'
