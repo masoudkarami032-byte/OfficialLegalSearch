@@ -28,7 +28,7 @@ os.environ['PLAYWRIGHT_BROWSERS_PATH'] = '0'
 
 app = Flask(__name__)
 app.logger.setLevel(logging.INFO)
-BUILD_VERSION = "2026-12-10-qavanin-site-filters-8"
+BUILD_VERSION = "2026-12-10-qavanin-exact-phrase-10"
 app.logger.info("APP BUILD %s", BUILD_VERSION)
 
 BASE = 'https://ara.jri.ac.ir'
@@ -1640,6 +1640,73 @@ def law_matched_in(law, query, search_title, search_text):
     return locations
 
 
+def _phrase_tokens(value):
+    """Normalize a Persian legal phrase into adjacent word/number tokens."""
+    normalized = norm(value).translate(_JUDICIAL_DIGITS)
+    # Treat punctuation and whitespace alike as separators. This accepts
+    # typographic variants such as «ماده (۱۳۸) قانون» while still requiring
+    # the three query tokens to remain adjacent and in order.
+    return re.findall(r'[^\W_]+', normalized, flags=re.UNICODE)
+
+
+def _has_contiguous_phrase(text, phrase):
+    words = _phrase_tokens(text)
+    phrase_words = _phrase_tokens(phrase)
+    if not phrase_words or len(phrase_words) > len(words):
+        return False
+    width = len(phrase_words)
+    return any(words[i:i + width] == phrase_words
+               for i in range(len(words) - width + 1))
+
+
+def qavanin_exact_locations(law, query, search_title, search_text):
+    """Return selected fields containing every query clause contiguously."""
+    include, exclude = parse_query(query)
+
+    def field_matches(value):
+        if not value or not include:
+            return False
+        return (all(_has_contiguous_phrase(value, clause) for clause in include)
+                and not any(_has_contiguous_phrase(value, clause) for clause in exclude))
+
+    locations = []
+    if search_title and field_matches(law.get('title', '')):
+        locations.append('عنوان')
+    if search_text and field_matches(law.get('body', '')):
+        locations.append('متن سند')
+    return locations
+
+
+def qavanin_term_evidence(law, query):
+    """Collect visible snippets for individual query words in rejected hits."""
+    include, _ = parse_query(query)
+    terms = []
+    for clause in include:
+        for token in _phrase_tokens(clause):
+            if token not in terms:
+                terms.append(token)
+    fields = [('عنوان', law.get('title', '')), ('متن', law.get('body', ''))]
+    evidence = []
+    for token in terms:
+        found = False
+        for label, value in fields:
+            normalized = norm(value).translate(_JUDICIAL_DIGITS)
+            match = re.search(re.escape(token), normalized, flags=re.I)
+            if match:
+                start, end = max(0, match.start() - 55), min(len(normalized), match.end() + 75)
+                snippet = re.sub(r'\s+', ' ', normalized[start:end]).strip()
+                evidence.append({'term': token, 'field': label, 'snippet': snippet})
+                found = True
+                break
+        if not found:
+            evidence.append({
+                'term': token,
+                'field': 'عنوان یا متن استخراج‌شده',
+                'snippet': 'این واژه در متن قابل‌دریافت پیدا نشد.'
+            })
+    return evidence
+
+
 def qavanin_worker(
     jid, query, max_pages, search_title, search_text,
     search_law=True, search_regulation=False,
@@ -1669,7 +1736,21 @@ def qavanin_worker(
         law = fetch_law(item['url'], worker_session)
         law['approval_date'] = law.get('approval_date') or item.get('approval_date', '')
         law['authority'] = law.get('authority') or item.get('authority', '')
-        law['matched_in'] = ['مطابق جست‌وجوی سامانه رسمی qavanin.ir']
+        if str(search_options.get('search_mode', '3')) == '2':
+            locations = qavanin_exact_locations(
+                law, query, search_title, search_text
+            )
+            if not locations:
+                return {
+                    '_filtered_out': True,
+                    'title': law.get('title') or item.get('title') or 'بدون عنوان',
+                    'url': law.get('url') or item.get('url', ''),
+                    'body_chars': len(law.get('body', '')),
+                    'term_evidence': qavanin_term_evidence(law, query),
+                }
+            law['matched_in'] = locations
+        else:
+            law['matched_in'] = ['مطابق جست‌وجوی سامانه رسمی qavanin.ir']
         return law
 
     try:
@@ -1741,7 +1822,7 @@ def qavanin_worker(
 
             if page_items:
                 completed_laws = {}
-                workers = min(2, len(page_items))
+                workers = min(3, len(page_items))
                 with ThreadPoolExecutor(
                     max_workers=workers, thread_name_prefix='qavanin-law'
                 ) as pool:
@@ -1758,7 +1839,10 @@ def qavanin_worker(
                             continue
                         try:
                             law = future.result()
-                            completed_laws[index] = law
+                            if law.get('_filtered_out'):
+                                job.setdefault('filtered_results', []).append(law)
+                            else:
+                                completed_laws[index] = law
                         except RuntimeError as exc:
                             if 'صفحهٔ امنیتی' in str(exc):
                                 raise
@@ -1770,12 +1854,14 @@ def qavanin_worker(
 
                         job['checked'] += 1
                         job['found'] = len(job['results']) + len(completed_laws)
+                        filtered_count = len(job.get('filtered_results', []))
                         job['progress'] = min(
                             99, round(job['checked'] / max(1, official_total) * 100, 1)
                         )
                         job['message'] = (
                             f'در حال دریافت متن رسمی سند {job["checked"]} از '
-                            f'{official_total}؛ {job["found"]} سند به Word افزوده شده است.'
+                            f'{official_total}؛ {job["found"]} سند منطبق، '
+                            f'{filtered_count} نامزد حذف‌شده در بررسی نهایی.'
                         )
 
                 # Preserve the official result order in the Word document.
@@ -1803,6 +1889,12 @@ def qavanin_worker(
                 reason = f'متن {job["found"]} سند از {official_total} نتیجه دریافت شد'
             else:
                 reason = f'هر {official_total} نتیجه بررسی و متن رسمی آن دریافت شد'
+            filtered_count = len(job.get('filtered_results', []))
+            if str(search_options.get('search_mode', '3')) == '2':
+                reason += (
+                    f'؛ {job["found"]} سند عبارت پیوسته را داشت و '
+                    f'{filtered_count} مورد در بررسی نهایی حذف شد'
+                )
             job['message'] = (
                 f'جست‌وجوی qavanin.ir ' + ('ناقص ماند' if incomplete else 'تکمیل شد') +
                 f'؛ {reason}. خطا/پیوند دریافت‌نشده: {job["failed_items"]}.'
@@ -2370,6 +2462,40 @@ def make_doc(jid):
     checked_label = 'رکوردهای بانک بررسی‌شده' if is_unification else ('اسناد بررسی‌شده' if is_laws else 'آرای بررسی‌شده')
     rtl(doc.add_paragraph(clean_xml_text(f"تعداد نتایج منطبق: {fa_digits(len(job['results']))}")))
     rtl(doc.add_paragraph(clean_xml_text(f"{checked_label}: {fa_digits(job['checked'])}")))
+
+    if is_laws and str((job.get('qavanin_filters') or {}).get('search_mode', '')) == '2':
+        filtered = job.get('filtered_results', [])
+        rtl(doc.add_paragraph(clean_xml_text(
+            'بررسی نهایی عبارت پیوسته: فعال؛ نامزدهای حذف‌شده پس از دریافت متن: '
+            + fa_digits(len(filtered))
+        )))
+        if filtered:
+            rtl(doc.add_heading(
+                clean_xml_text('نامزدهای حذف‌شده در پالایش عبارت دقیق'), 1
+            ))
+            rtl(doc.add_paragraph(clean_xml_text(
+                'این موارد را qavanin.ir در فهرست اولیه آورده بود، اما عبارت '
+                'پیوسته در عنوان یا متن قابل‌دریافت سند پیدا نشد. علت داخلی '
+                'نمایه‌سازی سایت از صفحه نتیجه قابل تشخیص نیست؛ موارد زیر فقط '
+                'نمونه‌هایی از حضور جداگانه واژه‌های عبارت در متن هستند.'
+            )))
+            for excluded in filtered:
+                rtl(doc.add_paragraph(clean_xml_text(
+                    'حذف‌شده: ' + excluded.get('title', 'بدون عنوان')
+                )))
+                rtl(doc.add_paragraph(clean_xml_text(
+                    'طول متن استخراج‌شده: '
+                    + fa_digits(excluded.get('body_chars', 0)) + ' نویسه'
+                )))
+                for evidence in excluded.get('term_evidence', []):
+                    rtl(doc.add_paragraph(clean_xml_text(
+                        f"واژهٔ «{fa_digits(evidence.get('term', ''))}» در {evidence.get('field', 'متن')}: "
+                        f"{evidence.get('snippet', '')}"
+                    )))
+                if excluded.get('url'):
+                    rtl(doc.add_paragraph(clean_xml_text(
+                        'پیوند نامزد حذف‌شده: ' + excluded['url']
+                    )))
 
     if job['status'] == 'cancelled':
         rtl(doc.add_paragraph(clean_xml_text('توجه: جست‌وجو پیش از تکمیل توسط کاربر متوقف شده است.')))
@@ -3098,6 +3224,7 @@ def start_qavanin():
         'official_results': None,
         'progress': 0,
         'results': [],
+        'filtered_results': [],
         'message': 'جست‌وجوی قوانین آغاز شد.'
     }
 
@@ -3162,6 +3289,9 @@ def status(jid):
 
         found=
             job['found'],
+
+        filtered_out=
+            len(job.get('filtered_results', [])),
 
         failed_items=
             job['failed_items'],
