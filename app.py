@@ -25,7 +25,7 @@ from html import unescape
 
 app = Flask(__name__)
 app.logger.setLevel(logging.INFO)
-BUILD_VERSION = "2026-12-10-qavanin-site-filters-4"
+BUILD_VERSION = "2026-12-10-qavanin-site-filters-5"
 app.logger.info("APP BUILD %s", BUILD_VERSION)
 
 BASE = 'https://ara.jri.ac.ir'
@@ -1154,7 +1154,7 @@ def make_qavanin_session():
 
 
 
-def qavanin_browser_get(url, *, params=None, timeout=45):
+def qavanin_browser_get(url, *, params=None, timeout=120):
     """Open a qavanin URL in Chromium when its edge challenge blocks requests."""
     try:
         from playwright.sync_api import sync_playwright
@@ -1189,7 +1189,7 @@ def qavanin_browser_get(url, *, params=None, timeout=45):
                     # The challenge may navigate while the first document loads.
                     pass
 
-                deadline = time.monotonic() + min(max(timeout, 20), 60)
+                deadline = time.monotonic() + min(max(timeout, 30), 120)
                 while time.monotonic() < deadline:
                     try:
                         last_body = page.locator('body').inner_text(timeout=3000)
@@ -1248,7 +1248,7 @@ def qavanin_get_with_retry(session, url, *, params=None, timeout=35, attempts=4)
             if qavanin_is_challenge(response.text):
                 # Ordinary HTTP requests cannot execute the site's JavaScript challenge.
                 return qavanin_browser_get(
-                    url, params=params, timeout=max(timeout, 45)
+                    url, params=params, timeout=max(timeout, 120)
                 )
             return response
         except (
