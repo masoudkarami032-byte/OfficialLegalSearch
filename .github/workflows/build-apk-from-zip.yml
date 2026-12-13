@@ -1,0 +1,49 @@
+name: Build APK from source ZIP
+
+on:
+  push:
+    paths:
+      - android-source.zip
+      - .github/workflows/build-apk-from-zip.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Get repository
+        uses: actions/checkout@v4
+
+      - name: Install Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android 35
+        run: sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Install Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '8.9'
+
+      - name: Extract source ZIP
+        run: unzip -o android-source.zip -d .
+
+      - name: Build APK
+        run: gradle --no-daemon assembleDebug
+
+      - name: Save APK as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: legal-search-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
