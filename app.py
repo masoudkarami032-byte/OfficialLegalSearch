@@ -1821,6 +1821,7 @@ def qavanin_worker(
                 page_items.append(item)
 
             if page_items:
+                previous_results = job['results']
                 completed_laws = {}
                 workers = min(3, len(page_items))
                 with ThreadPoolExecutor(
@@ -1853,7 +1854,9 @@ def qavanin_worker(
                             job['failed_items'] += 1
 
                         job['checked'] += 1
-                        job['found'] = len(job['results']) + len(completed_laws)
+                        # Publish an ordered snapshot even while slower items are pending.
+                        job['results'] = previous_results + [completed_laws[i] for i in sorted(completed_laws)]
+                        job['found'] = len(job['results'])
                         filtered_count = len(job.get('filtered_results', []))
                         job['progress'] = min(
                             99, round(job['checked'] / max(1, official_total) * 100, 1)
@@ -1863,11 +1866,6 @@ def qavanin_worker(
                             f'{official_total}؛ {job["found"]} سند منطبق، '
                             f'{filtered_count} نامزد حذف‌شده در بررسی نهایی.'
                         )
-
-                # Preserve the official result order in the Word document.
-                for index in sorted(completed_laws):
-                    job['results'].append(completed_laws[index])
-                job['found'] = len(job['results'])
 
         if job.get('cancel'):
             job['status'] = 'cancelled'
@@ -2391,7 +2389,8 @@ def fa_digits(value):
 
 
 def make_doc(jid):
-    job = JOBS[jid]
+    job = JOBS[jid].copy()
+    job['results'] = list(job['results'])
     doc = Document()
     set_doc_styles(doc)
     is_laws = job.get('source_id') == QAVANIN_SOURCE_ID
