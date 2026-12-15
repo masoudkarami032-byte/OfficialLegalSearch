@@ -3359,6 +3359,54 @@ def download(jid):
     )
 
 
+
+# Mobile research. LEGAL_APP_TOKEN overrides the owner digest. Set disabled to revoke.
+import hashlib, hmac, time
+_mobile_lock = threading.Lock()
+_mobile_times = []
+_mobile_slots = threading.BoundedSemaphore(2)
+
+@app.get('/api/mobile/version')
+def mobile_version():
+    return jsonify(version='365')
+
+@app.post('/api/mobile/respond')
+def mobile_respond():
+    auth = request.headers.get('Authorization','')
+    override = os.getenv('LEGAL_APP_TOKEN','')
+    digest = hashlib.sha256(override.encode()).hexdigest() if override else 'a56abe35804f156965ac4924fcca2ac39779036235928d2e8b2c9d8e7cbc1bac'
+    if override=='disabled' or not auth.startswith('Bearer ls-') or not hmac.compare_digest(hashlib.sha256(auth[7:].encode()).hexdigest(),digest):
+        return jsonify(error='activation'),401
+    if not request.content_length or request.content_length > 1600000:
+        return jsonify(error='size'),413
+    data=request.get_json(silent=True)
+    if not isinstance(data,dict) or not isinstance(data.get('input'),(str,list)):
+        return jsonify(error='input'),400
+    key=os.getenv('OPENAI_API_KEY','').strip()
+    if not key:
+        return jsonify(error='configuration'),503
+    body={k:data[k] for k in ('instructions','input','text','reasoning') if k in data}
+    budget=data.get('max_output_tokens',5000)
+    body.update(model='gpt-5.4-mini',store=False,max_output_tokens=min(14000,max(128,budget if type(budget)==int else 5000)))
+    if data.get('tools'):
+        body.update(tools=[dict(type='web_search',filters=dict(allowed_domains=['qavanin.ir','dotic.ir','rrk.ir','rc.majlis.ir','ara.jri.ac.ir']))],tool_choice='required',max_tool_calls=2,include=['web_search_call.action.sources'])
+    with _mobile_lock:
+        now=time.monotonic()
+        _mobile_times[:]=[t for t in _mobile_times if now-t<60]
+        if len(_mobile_times)>=35 or not _mobile_slots.acquire(False):
+            return jsonify(error='busy'),429
+        _mobile_times.append(now)
+    try:
+        res=requests.post('https://api.openai.com/v1/responses',headers={'Authorization':'Bearer '+key},json=body,timeout=(8,105),allow_redirects=False)
+        if res.status_code!=200:
+            return jsonify(error='model',status=res.status_code),res.status_code if res.status_code in (400,403,429) else 502
+        obj=res.json()
+        return jsonify({k:obj[k] for k in ('status','output','usage','incomplete_details','id') if k in obj})
+    except (requests.RequestException,ValueError):
+        return jsonify(error='upstream'),502
+    finally:
+        _mobile_slots.release()
+
 if __name__ == '__main__':
     app.run(
         host='0.0.0.0',
