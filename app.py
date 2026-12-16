@@ -3370,25 +3370,13 @@ _mobile_slots = threading.BoundedSemaphore(2)
 def mobile_version():
     return jsonify(version='365')
 
-_plan_probe_used=False
 @app.post('/api/mobile/respond')
 def mobile_respond():
     auth = request.headers.get('Authorization','')
     override = os.getenv('LEGAL_APP_TOKEN','')
     digest = hashlib.sha256(override.encode()).hexdigest() if override else 'a56abe35804f156965ac4924fcca2ac39779036235928d2e8b2c9d8e7cbc1bac'
     if override=='disabled' or not auth.startswith('Bearer ls-') or not hmac.compare_digest(hashlib.sha256(auth[7:].encode()).hexdigest(),digest):
-        global _plan_probe_used
-        if (override=='disabled' or time.time() >= 1797396121 or
-                not auth.isascii() or not auth.startswith('Bearer ls-') or
-                not hmac.compare_digest(hashlib.sha256(auth[7:].encode()).hexdigest(),'e2f7d52285dcc2894779e1d2ddb72e993d0b68409aacf351b0e6b5cc8e52a6c8') or
-                request.mimetype!='application/json' or not request.content_length or
-                request.content_length > 16384 or
-                hashlib.sha256(request.get_data()).hexdigest()!='4d19087860241327e8c9732cdcd18ca9d16180ae59dc7b6f5fca8b2cd45c719b'):
-            return jsonify(error='activation'),401
-        with _mobile_lock:
-            if _plan_probe_used:
-                return jsonify(error='activation'),401
-            _plan_probe_used=True
+        return jsonify(error='activation'),401
     if not request.content_length or request.content_length > 1600000:
         return jsonify(error='size'),413
     data=request.get_json(silent=True)
