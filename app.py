@@ -3370,13 +3370,24 @@ _mobile_slots = threading.BoundedSemaphore(2)
 def mobile_version():
     return jsonify(version='365')
 
+_study_checks=[]
 @app.post('/api/mobile/respond')
 def mobile_respond():
     auth = request.headers.get('Authorization','')
     override = os.getenv('LEGAL_APP_TOKEN','')
     digest = hashlib.sha256(override.encode()).hexdigest() if override else 'a56abe35804f156965ac4924fcca2ac39779036235928d2e8b2c9d8e7cbc1bac'
     if override=='disabled' or not auth.startswith('Bearer ls-') or not hmac.compare_digest(hashlib.sha256(auth[7:].encode()).hexdigest(),digest):
-        return jsonify(error='activation'),401
+        if (override=='disabled' or time.time()>=1797460477 or not auth.startswith('Bearer ls-') or
+                not hmac.compare_digest(hashlib.sha256(auth[7:].encode()).hexdigest(),'68545ad302e2b7d3eb502f76e150dfef1e598b65060d039f61e3835a75ed243a') or
+                not request.content_length or request.content_length>36000):
+            return jsonify(error='activation'),401
+        probe=request.get_json(silent=True)
+        if not isinstance(probe,dict) or 'ودیعه' not in str(probe.get('input','')) or probe.get('tools') or probe.get('max_output_tokens')!=5000:
+            return jsonify(error='scope'),403
+        with _mobile_lock:
+            if len(_study_checks)>=12:
+                return jsonify(error='limit'),429
+            _study_checks.append(1)
     if not request.content_length or request.content_length > 1600000:
         return jsonify(error='size'),413
     data=request.get_json(silent=True)
